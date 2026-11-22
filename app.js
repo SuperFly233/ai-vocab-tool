@@ -187,12 +187,13 @@ const ABOUT_RELEASE_LIMIT=3;
 const HISTORY_NORMALIZED=Symbol('historyNormalized');
 const APP_INFO={
   name:'Lexi酱',
-  version:'0.47.0',
+  version:'0.48.0',
   releaseDate:'2026-11-08',
   site:'https://ai-vocab-tool.pages.dev',
   repo:'https://github.com/SuperFly233/ai-vocab-tool',
 };
 const CHANGELOG=[
+  {version:'0.48.0',date:'2026-11-22',title:'黑与白本机连接',items:['可选用 Windows 本机连接请求黑与白模型，用于查词、追问、模型列表和截图识别。公益站令牌由本机进程使用，Lexi 配置填写临时连接码。','本机连接失败时显示启动进程及浏览器授权提示。']},
   {version:'0.47.0',date:'2026-11-08',title:'批量素材处理与独立学习',items:['素材处理统一导入图片、复用过往分析和补全旧场景；完整对话自动收集，自动查词每批最多20次。','全站只保留一个素材处理入口，学习拥有独立页面，不再藏在场景浏览内。','本机FSRS-6支持场景与历史词条明确加入、四档评分、到期优先、暂停、撤销、记录、估计曲线及导出恢复。','切页面不取消已提交任务；刷新不自动重复生成，账号、内容指纹和版本冲突受到保护。记忆云同步、真实模型质量和实体手机仍独立验收，Anki仍需确认。']},
   {version:'0.46.0',date:'2026-11-01',title:'普通场景也能选句，运动采集分轮整理',items:['普通场景图片分析共用多句识别：图中编号与候选对应，点击一句带入原句、译文和学习重点，不再调用模型。','分析中立即保存仍继续；多句结果从分析记录打开，保存和刷新后保留所选句，手动修改受到保护。','结束本轮后明确开始新一轮，当前截图、计数和查词界面重置；旧轮次的场景和后台分析保留，不串入新轮。','往期采集可找回截图与未提交词组。来源目录沿用0.45.0，Anki仍独立批准。']},
   {version:'0.45.0',date:'2026-11-01',title:'作品来源统一，章节分层浏览',items:['作品使用稳定身份和规范名称，已确认别名自动复用；新作品集中确认一次，不阻塞截图保存。','来源按作品、季／任务线、章节／集数分层浏览，时间段作为场景定位。个人收藏夹保持独立。','场景分析复用已有来源目录，明确的章节线索自动整理；来源猜测不冒充语录验证。','旧场景可批量整理并受保护撤销，保留原来源文字；账号隔离、名称冲突和版本保护已启用。']},
@@ -4056,9 +4057,13 @@ async function readFollowupStream(response,onDelta,onStatus=null){
   return answer.trim();
 }
 async function modelRequest(endpoint,payload,{signal}={}){
-  if(/^https:\/\/ai\.hybgzs\.com(?::443)?\//i.test(String(payload.apiUrl||''))){
-    const client=globalThis.ProviderClient||await import('/provider-client.js?v=0.42.1');
-    if(client.canDirect(payload)){if(endpoint==='analyze')globalThis.RequestUI?.route?.('browser');return client.request(endpoint,payload,{signal})}
+  const url=String(payload.apiUrl||'');
+  const local=/^http:\/\/127\.0\.0\.1:17654(?:\/|$)/.test(url);
+  if(local||/^https:\/\/ai\.hybgzs\.com(?::443)?\//i.test(url)){
+    const client=globalThis.ProviderClient||await import('/provider-client.js?v=20261122-local');
+    const path=client.transportFor(payload);
+    if(path){if(endpoint==='analyze')globalThis.RequestUI?.route?.(path);return client.request(endpoint,payload,{signal})}
+    if(local)throw new Error('本机连接需要使用 http://127.0.0.1:17654/v1/chat/completions 和当前连接码。');
     throw new Error('黑与白直连地址需使用 https://ai.hybgzs.com/v1/chat/completions，并填写自己的 API Key；未改走云端。');
   }
   if(endpoint==='analyze')globalThis.RequestUI?.route?.('cloud');
@@ -8477,7 +8482,9 @@ async function testApiProfileDraft(){
     if(!response.ok||data.ok===false)throw new Error(data.error||`HTTP ${response.status}`);
     const model=data.model||draft.model||configInfo?.model||'默认模型';
     const elapsed=Number(data.elapsedMs||0);
-    setApiProfileModalStatus(`连接正常：${model}${elapsed?` · ${elapsed}ms`:''}${response.headers.get('X-Lexi-Request-Path')==='browser'?' · 浏览器直连':''}`,'good');
+    const route=response.headers.get('X-Lexi-Request-Path');
+    const routeLabel={browser:' · 浏览器直连',local:' · 本机连接'}[route]||'';
+    setApiProfileModalStatus(`连接正常：${model}${elapsed?` · ${elapsed}ms`:''}${routeLabel}`,'good');
   }catch(error){
     setApiProfileModalStatus(`连接失败：${error.message||error}`,'bad');
   }

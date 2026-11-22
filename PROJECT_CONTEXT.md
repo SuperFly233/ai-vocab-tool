@@ -1,6 +1,8 @@
 # Project Context
 
-Last updated: 2026-11-08
+Last updated: 2026-11-22
+
+- v0.48.0 candidate: opt-in Windows loopback connection for black-white. The companion owns the upstream token, validates the exact origin, restricts requests to two upstream endpoints, and keeps the existing lookup and scene-analysis contracts. Provider inference, browser lookup, and a synthetic vision probe passed with claude-sonnet-5-5. No database migration.
 
 - v0.47.0 RELEASED: runtime a410a6d; preview dd8c2e22 and production a9914341/official passed 201 SHA256 resources, private401/legacy media405, deployed390 light/dark normal-UI synthetic journeys. Processing unifies originals, old analysis and scene supplementation with optional20-query budget/shared2-slot analysis. Independent local FSRS-6 supports explicit enrollment, grading/Undo/pause/curve/records/export restore. Ten width/theme cases, budget/reuse/storage/account/recovery/concurrent-score and idle-media regressions passed. Provider incident paused; real-model quality and physical devices unverified. Memory is browser-local, not cloud-synced. Public capture-preview parity not performed for this feature release. Evidence docs/reports/v0470-batch-study.md.
 

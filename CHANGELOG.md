@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.48.0 - 2026-11-22
+
+- 增加黑与白 Windows 本机连接，支持查词、追问、连接测试和场景图片识别。
+- 本机助手使用黑与白令牌，Lexi 配置使用临时连接码。[启动与配置](docs/hybgzs-local-connection.md)
+
 ## v0.47.0 - 2026-11-08
 
 - Unify batch image import, existing analysis reuse and scene supplementation in a processing page; keep one global entry.

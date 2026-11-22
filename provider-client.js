@@ -2,7 +2,7 @@ import { modelEvents } from './model-stream.js?v=0.36.2';
 import { safeParseJSON,lookupUserPrompt,followupMessages } from './provider-contract.js?v=0.43.1';
 import { upstreamFailure } from './upstream-error.js?v=0.36.2';
 
-const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json','X-Lexi-Request-Path':'browser'}});
+const json=(data,status=200,path='browser')=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json','X-Lexi-Request-Path':path}});
 let promptPromise;
 async function defaultPrompt(){
   if(!promptPromise)promptPromise=fetch('/api/config').then(async response=>{
@@ -11,19 +11,34 @@ async function defaultPrompt(){
   }).catch(error=>{promptPromise=null;throw error});
   return promptPromise;
 }
-function canDirect(payload={}){
-  try{const url=new URL(payload.apiUrl);return Boolean(payload.apiKey)&&url.protocol==='https:'&&url.hostname==='ai.hybgzs.com'&&!url.username&&!url.password&&(!url.port||url.port==='443')&&/^\/v1\/chat\/completions\/?$/.test(url.pathname)&&!url.search&&!url.hash}catch{return false}
+function transportFor(payload={}){
+  try {
+    const url=new URL(payload.apiUrl);
+    if(!payload.apiKey||url.username||url.password||url.search||url.hash)return null;
+    if(url.href==='http://127.0.0.1:17654/v1/chat/completions')return 'local';
+    if(url.origin==='https://ai.hybgzs.com'&&/^\/v1\/chat\/completions\/?$/.test(url.pathname))return 'browser';
+    return null;
+  } catch {return null}
 }
+function canDirect(payload){return Boolean(transportFor(payload))}
 async function request(endpoint,payload,{signal}={}){
-  if(!canDirect(payload))throw Error('此接口未启用浏览器直连。');
+  const path=transportFor(payload);
+  if(!path)throw Error('此接口未启用直连。');
   if(!['analyze','followup','models','test-profile'].includes(endpoint))throw Error('不支持的模型操作。');
   const model=payload.model||'gpt-4o-mini',stream=Boolean(payload.stream),started=performance.now();
   const headers={'Content-Type':'application/json',Authorization:`Bearer ${payload.apiKey}`};
-  const options={headers,credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal};
+  const options={headers,credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal,
+    ...(path==='local'?{targetAddressSpace:'loopback'}:{})};
   const send=async(body,url=payload.apiUrl)=>{
     try{return await fetch(url,{...options,method:body?'POST':'GET',...(body?{body:JSON.stringify(body)}:{})})}
     catch(error){
       if(signal?.aborted)throw error;
+      if(path==='local'){
+        const failure=Error('本机连接未取得响应。请启动 Lexi 本机连接，并允许 Lexi 访问本机地址。');
+        failure.code='LOCAL_MODEL_CONNECTION_UNAVAILABLE';
+        failure.requestPath=path;
+        throw failure;
+      }
       const offline=globalThis.navigator?.onLine===false;
       const failure=Error(offline
         ? '浏览器直连失败：当前设备报告离线，请恢复网络后重试。未自动改走云端或备用中继。'
@@ -33,11 +48,11 @@ async function request(endpoint,payload,{signal}={}){
       throw failure;
     }
   };
-  const failure=async response=>json(upstreamFailure(response,await response.text(),payload.apiKey,'browser'),response.status);
+  const failure=async response=>json(upstreamFailure(response,await response.text(),payload.apiKey,'browser'),response.status,path);
   if(endpoint==='models'){
     const response=await send(null,new URL('/v1/models',payload.apiUrl).href);if(!response.ok)return failure(response);
     const data=await response.json(),items=Array.isArray(data?.data)?data.data:Array.isArray(data?.models)?data.models:Array.isArray(data)?data:[];
-    return json({models:[...new Set(items.map(item=>typeof item==='string'?item:item?.id||item?.name).filter(Boolean))].sort()});
+    return json({models:[...new Set(items.map(item=>typeof item==='string'?item:item?.id||item?.name).filter(Boolean))].sort()},200,path);
   }
   let messages,max_tokens,temperature;
   if(endpoint==='analyze'){messages=[{role:'system',content:payload.systemPrompt?.trim()||await defaultPrompt()},{role:'user',content:lookupUserPrompt(payload)}];max_tokens=9000;temperature=.2}
@@ -65,12 +80,12 @@ async function request(endpoint,payload,{signal}={}){
       },
       async cancel(){cancelled=true;await iterator.return?.()},
     });
-    return new Response(body,{headers:{'Content-Type':'text/event-stream','X-Lexi-Request-Path':'browser'}});
+    return new Response(body,{headers:{'Content-Type':'text/event-stream','X-Lexi-Request-Path':path}});
   }
   const data=await upstream.json(),content=data.choices?.[0]?.message?.content;
-  if(endpoint==='test-profile')return json({ok:true,elapsedMs:Math.round(performance.now()-started),model:data.model||model});
+  if(endpoint==='test-profile'&&content)return json({ok:true,elapsedMs:Math.round(performance.now()-started),model:data.model||model},200,path);
   if(!content)throw Error('模型没有返回正文。');
-  return json(endpoint==='analyze'?await parse(content):{answer:String(content).trim()});
+  return json(endpoint==='analyze'?await parse(content):{answer:String(content).trim()},200,path);
 }
-globalThis.ProviderClient=Object.freeze({canDirect,request});
-export {canDirect,request};
+globalThis.ProviderClient=Object.freeze({canDirect,transportFor,request});
+export {canDirect,transportFor,request};

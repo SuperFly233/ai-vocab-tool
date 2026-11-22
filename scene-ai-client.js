@@ -1,13 +1,14 @@
 (function(root){
  'use strict';
  const validated=new Map();
+ const localEndpoint='http://127.0.0.1:17654/v1/chat/completions';
  function endpoint(profile){let url;try{url=new URL(profile?.apiUrl)}catch{throw Error('请在模型采集设置选择已保存配置。')}
-  if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.port&&url.port!=='443'||!/^\/.*chat\/completions\/?$/.test(url.pathname)||!url.hostname.includes('.')||/^\d+(\.\d+){3}$/.test(url.hostname)||url.hostname.includes(':')||/\.(local|localhost|internal|test|invalid)$/.test(url.hostname))throw Error('需要公网 HTTPS Chat Completions 接口。');
+  if(url.href!==localEndpoint&&(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.port&&url.port!=='443'||!/^\/.*chat\/completions\/?$/.test(url.pathname)||!url.hostname.includes('.')||/^\d+(\.\d+){3}$/.test(url.hostname)||url.hostname.includes(':')||/\.(local|localhost|internal|test|invalid)$/.test(url.hostname)))throw Error('请选择 HTTPS Chat Completions 接口或 Lexi 本机连接。');
   if(!profile.apiKey?.trim()||!profile.model?.trim())throw Error('所选配置需要完整的地址、模型与凭据。');return url.href;
  }
  async function fingerprint(profile){const bytes=new TextEncoder().encode([endpoint(profile),profile.model,profile.apiKey].join('\n'));return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('')}
  async function send(profile,content,signal){const url=endpoint(profile),controller=new AbortController(),abort=()=>controller.abort(),timer=setTimeout(abort,90000);signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
-  try{let response;try{response=await fetch(url,{method:'POST',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:controller.signal,headers:{'Content-Type':'application/json',Authorization:'Bearer '+profile.apiKey},body:JSON.stringify({model:profile.model,max_tokens:5000,stream:false,messages:[{role:'user',content}]})})}catch{throw Error(signal?.aborted?'分析已取消，原件和输入仍保留。':controller.signal.aborted?'分析超时，可重试；原件保留。':'未取得可读响应，请检查网络、跨域和图片支持；未改用其他服务。')}
+  try{let response;try{response=await fetch(url,{method:'POST',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:controller.signal,...(url===localEndpoint?{targetAddressSpace:'loopback'}:{}),headers:{'Content-Type':'application/json',Authorization:'Bearer '+profile.apiKey},body:JSON.stringify({model:profile.model,max_tokens:5000,stream:false,messages:[{role:'user',content}]})})}catch{throw Error(signal?.aborted?'分析已取消，原件和输入仍保留。':controller.signal.aborted?'分析超时，可重试；原件保留。':'未取得可读响应，请检查网络、跨域和图片支持；未改用其他服务。')}
    if(response.status===429)throw Error('模型请求限流或额度不足（HTTP 429）；截图已保留，请稍后手动重试。');
    if(!response.ok)throw Error(`分析接口返回 HTTP ${response.status}，请检查当前配置；未采用任何建议。`);
    const reader=response.body?.getReader();if(!reader)throw Error('分析没有返回正文。');let size=0,output='';const decoder=new TextDecoder();try{while(true){const {value,done}=await reader.read();if(done)break;size+=value.byteLength;if(size>1000000)throw Error('响应超过安全长度，未截断保存。');output+=decoder.decode(value,{stream:true})}output+=decoder.decode()}finally{await reader.cancel().catch(()=>{})}

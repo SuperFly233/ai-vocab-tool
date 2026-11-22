@@ -4,7 +4,8 @@
   const host=document.createElement('details');host.className='request-timing';host.hidden=true;host.setAttribute('aria-label','生成阶段与耗时');document.querySelector('.result-toolbar').after(host);
   function render(){
     if(!state)return;const now=state.end||performance.now(),total=(now-state.start)/1000;
-    const title=key=>key==='request'&&state.route==='browser'?'已发送 · 浏览器直连':titles[key];
+    const routeTitle={browser:'已发送 · 浏览器直连',local:'已发送 · 本机连接'};
+    const title=key=>key==='request'&&routeTitle[state.route]?routeTitle[state.route]:titles[key];
     const first=state.events.find(event=>event.key==='first'),current=state.events.at(-1);
     host.dataset.running=String(!state.end);host.querySelector('[data-request-phase]').textContent=title(current.key);host.querySelector('[data-request-seconds]').textContent=`${total.toFixed(1)}s`;
     host.querySelector('summary').title=state.events.map(event=>`${title(event.key)}：${((event.time-state.start)/1000).toFixed(1)}s`).join('\n')+(first?`\n首字：${((first.time-state.start)/1000).toFixed(1)}s`:'');
