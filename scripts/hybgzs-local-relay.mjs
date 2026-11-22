@@ -13,7 +13,7 @@ const routes = new Map([
   ['/v1/chat/completions', 'POST'],
 ]);
 
-function finishChatboxStream(body, model) {
+export function finishChatboxStream(body, model) {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   const pendingChoices = new Set();

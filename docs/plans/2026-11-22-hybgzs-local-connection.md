@@ -14,3 +14,9 @@
 - 隔离 Edge 用 `claude-sonnet-5-5` 查词获取了流式词条结果，并通过合成图片识别。公开候选入口是 [Lexi 预览](https://hybgzs-local-preview.ai-vocab-tool.pages.dev/settings)。
 - Chatbox 网页取回了真实模型列表。上游实测返回正文和 `[DONE]`，但缺少 `finish_reason`。本机进程已对 Chatbox 网页补齐结束帧，仅在有正文且原流明确发出 `[DONE]` 时补齐，并验证了真实流和截断回归。
 - 浏览器操作由用户停止。Chatbox 界面重新检查、Lexi 预览界面保存和正式站发布尚未验收。
+
+## 正式发布
+
+- 0.48.0 正式部署为 `81e419bc`。正式站 201 个公开资源的 SHA-256 与构建一致，未登录同步返回 401。
+- 使用发布物中的 `provider-client.js`、正式站 Origin 和运行中的本机连接向 `claude-sonnet-5-5` 实际查询 `smartphone`，收到 HTTP 200 和流式正文，词条以 `done` 完成，含一个释义项。该测试在命令行执行，不写用户的浏览器历史。
+- 登录态页面切换、Chatbox 网页 UI 最终检查和手机网页连接仍待验证。

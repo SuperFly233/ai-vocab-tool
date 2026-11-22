@@ -1,0 +1,13 @@
+name = "lexi-hybgzs-connection"
+main = "worker.mjs"
+compatibility_date = "2026-11-22"
+workers_dev = true
+preview_urls = false
+
+[[durable_objects.bindings]]
+name = "CONNECTION"
+class_name = "ModelConnection"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ModelConnection"]
