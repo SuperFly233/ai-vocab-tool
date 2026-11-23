@@ -23,6 +23,26 @@ finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
 
 在页面点「测试连接」后保存，手机用同一 Lexi 账号同步这组配置。截图分析在场景 AI 设置中选择同一个配置，再点图片能力验证。使用 Chatbox 网页时，API 主机填 `https://ai-vocab-tool.pages.dev/api/hybgzs-connection/v1`，API 路径填 `/chat/completions`，填写同一连接码和模型 ID。
 
+Chatbox 提供「导入提供方配置」时，可粘贴下列 JSON，再在设置里填 Lexi 专用连接码。[Chatbox 导入格式](https://github.com/chatboxai/chatbox-docs/blob/main/guides/providers/import-config.md) · [Chatbox 路径处理](https://github.com/chatboxai/chatbox/blob/main/src/shared/utils/llm_utils.ts)
+
+```json
+{
+  "isCustom": true,
+  "id": "custom-provider-lexi-hybgzs",
+  "name": "黑与白 · Lexi 多端连接",
+  "type": "openai",
+  "iconUrl": "https://ai-vocab-tool.pages.dev/favicon.svg",
+  "urls": { "website": "https://ai-vocab-tool.pages.dev" },
+  "settings": {
+    "apiHost": "https://ai-vocab-tool.pages.dev/api/hybgzs-connection/v1",
+    "apiPath": "/chat/completions",
+    "models": [
+      { "modelId": "claude-sonnet-5-5", "type": "chat", "capabilities": ["vision"] }
+    ]
+  }
+}
+```
+
 当前电脑的 Windows 任务名为 `Lexi Black and White Cloud Connection`。密码由 Windows 用户加密，后台任务用工作区 `tmp/hybgzs-runtime` 下的加密副本。自动任务在登录时启动；电脑休眠或脱网时网页会提示助手离线。真实黑与白令牌仅交给运行助手的设备，配置里的 Worker 连接码只授权这条转发线路。
 
 Windows 任务通过 `scripts/run-hidden.vbs` 启动助手，无需保留终端窗口。2026-11-23 已停止旧的连接进程，确认静默任务重连后，正式站模型列表仍能返回 `claude-sonnet-5-5`。若网页提示助手离线，在任务计划程序检查上述任务的状态和 `tmp/hybgzs-runtime/startup.log`。
@@ -30,6 +50,10 @@ Windows 任务通过 `scripts/run-hidden.vbs` 启动助手，无需保留终端�
 2026-11-23 使用 Chatbox 网页来源 `https://web.chatboxai.app` 检查跨域许可。黑与白与 Lexi 入口均返回 `204`，黑与白只给 `https://ai.hybgzs.com` 放行，Lexi 入口给 Chatbox 来源放行。经 Lexi 入口和直连黑与白分别请求 `claude-sonnet-5-5`，均返回 `200`，响应体的 `model` 均为 `claude-sonnet-5-thinking`。黑与白直连请求编号为 `202611231712148429527455eEVQrYK`，实际模型版本有待黑与白确认。
 
 [黑与白 11 月 6 日事故通报](https://linux.do/t/topic/3133739) 证实站方在 11 月初轮换密钥并引入防护，旧令牌会收到 `401`，新防护也曾导致 `401` 偏多。通报未记载浏览器跨域策略的变更时间；11 月 23 日的预检只证实实测时的跨域限制。
+
+按 Chatbox 网页的来源和流式格式实测正式入口，收到 `200`、`OK`、`finish_reason: stop` 和 `[DONE]`。黑与白直连流式请求也返回 `200` 和 `OK`，有正文的事件没有 `model` 字段，请求编号 `202611232038212300996472xVIA3Qq`。转发器在补齐结束事件时会沿用请求中的模型名，这个名称不能验证上游实际版本。Chatbox 网页界面内的生成仍待验收。
+
+正式站场景识图接口兼容性测试向同一入口发送一张只含随机六位数字的合成 PNG。请求填 `claude-sonnet-5-5`，返回 `200` 并读对六位数字，响应模型名为 `claude-sonnet-5-thinking`，请求编号 `20261123203951748628814Dy3VT369`。这次测试验证图片传输和基础识别，实际素材处理和保存流程仍待验收。
 
 手机同步修复先发布到 [独立预览 f6ac77ee](https://f6ac77ee.ai-vocab-tool.pages.dev)，线上 201 个文件的 SHA-256 与构建包一致。随后发布到[正式站 0.48.1](https://ai-vocab-tool.pages.dev)，部署 `be0cad27`。正式首页加载 0.48.1，脚本哈希与构建包一致，未登录的同步请求返回 `401`，黑与白入口仍能返回模型列表。实体 iPhone 的历史及模型配置仍待验收。
 
