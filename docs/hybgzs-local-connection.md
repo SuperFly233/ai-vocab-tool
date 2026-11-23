@@ -29,6 +29,8 @@ Windows 任务通过 `scripts/run-hidden.vbs` 启动助手，无需保留终端�
 
 2026-11-23 使用 Chatbox 网页来源 `https://web.chatboxai.app` 检查跨域许可。黑与白与 Lexi 入口均返回 `204`，黑与白只给 `https://ai.hybgzs.com` 放行，Lexi 入口给 Chatbox 来源放行。经 Lexi 入口和直连黑与白分别请求 `claude-sonnet-5-5`，均返回 `200`，响应体的 `model` 均为 `claude-sonnet-5-thinking`。黑与白直连请求编号为 `202611231712148429527455eEVQrYK`，实际模型版本有待黑与白确认。
 
+[黑与白 11 月 6 日事故通报](https://linux.do/t/topic/3133739) 证实站方在 11 月初轮换密钥并引入防护，旧令牌会收到 `401`，新防护也曾导致 `401` 偏多。通报未记载浏览器跨域策略的变更时间；11 月 23 日的预检只证实实测时的跨域限制。
+
 手机同步修复先发布到 [独立预览 f6ac77ee](https://f6ac77ee.ai-vocab-tool.pages.dev)，线上 201 个文件的 SHA-256 与构建包一致。随后发布到[正式站 0.48.1](https://ai-vocab-tool.pages.dev)，部署 `be0cad27`。正式首页加载 0.48.1，脚本哈希与构建包一致，未登录的同步请求返回 `401`，黑与白入口仍能返回模型列表。实体 iPhone 的历史及模型配置仍待验收。
 
 部署验证于 2026-11-22 完成。正式站同域入口随 Pages 部署 `99232e33` 上线，拒绝无连接码和未许可网页来源。关闭交互调试进程后，Windows 任务独立将正式站 `smartphone` 请求交给黑与白，流式词条完整返回。已登录的 Lexi 页面已选用「黑与白 · 多端 Sonnet 5.5」，并显示云端同步完成。尚未使用实体 iPhone 验收。
