@@ -1,6 +1,8 @@
 # Project Context
 
-Last updated: 2026-11-22
+Last updated: 2026-11-23
+
+- v0.48.1 RELEASED: Pages `be0cad27`, with `99232e33` as the previous production deployment. The official homepage loads 0.48.1, all 201 deployed file hashes match the tested build, anonymous sync returns 401, and the Black and White gateway still lists the configured model. Storage quota recovery was tested with synthetic history in Chromium at 390 and 1440 pixels. Existing iPhone data has not been accepted on-device. No schema changes.
 
 - v0.48.0 RELEASED: runtime 004ae50; preview 50e1a179 and production 81e419bc/official both passed 201 SHA-256 resources and anonymous sync 401. Opt-in Windows loopback connection for black-white. The companion owns the upstream token, validates the exact origin, restricts requests to two upstream endpoints, and keeps the existing lookup and scene-analysis contracts. Provider inference, browser lookup, and a synthetic vision probe passed with claude-sonnet-5-5. Authenticated user-facing setup was interrupted. Mobile web transport is pending. No database migration.
 

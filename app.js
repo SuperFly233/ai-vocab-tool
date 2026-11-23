@@ -73,6 +73,7 @@ let cloudBootstrapped=false;
 let cloudSyncQueued=false;
 let cloudAutoTimer=null;
 let cloudRemoteVersions=null;
+let cloudLocalMergePending=false;
 let passwordRecoveryMode=false;
 const cloudDirtyState=SyncState.createDirtyState();
 let cloudSyncDebounceTimer=null;
@@ -187,12 +188,13 @@ const ABOUT_RELEASE_LIMIT=3;
 const HISTORY_NORMALIZED=Symbol('historyNormalized');
 const APP_INFO={
   name:'Lexi酱',
-  version:'0.48.0',
+  version:'0.48.1',
   releaseDate:'2026-11-08',
   site:'https://ai-vocab-tool.pages.dev',
   repo:'https://github.com/SuperFly233/ai-vocab-tool',
 };
 const CHANGELOG=[
+  {version:'0.48.1',date:'2026-11-23',title:'手机同步失败后可恢复',items:['本地存储不足时保留原历史，暂停旧数据的后台上传，并可导出本轮合并历史。','保存失败后可以重新同步。历史写入失败但模型设置仍能存下时，先保留模型设置。']},
   {version:'0.48.0',date:'2026-11-22',title:'黑与白本机连接',items:['可选用 Windows 本机连接请求黑与白模型，用于查词、追问、模型列表和截图识别。公益站令牌由本机进程使用，Lexi 配置填写临时连接码。','本机连接失败时显示启动进程及浏览器授权提示。']},
   {version:'0.47.0',date:'2026-11-08',title:'批量素材处理与独立学习',items:['素材处理统一导入图片、复用过往分析和补全旧场景；完整对话自动收集，自动查词每批最多20次。','全站只保留一个素材处理入口，学习拥有独立页面，不再藏在场景浏览内。','本机FSRS-6支持场景与历史词条明确加入、四档评分、到期优先、暂停、撤销、记录、估计曲线及导出恢复。','切页面不取消已提交任务；刷新不自动重复生成，账号、内容指纹和版本冲突受到保护。记忆云同步、真实模型质量和实体手机仍独立验收，Anki仍需确认。']},
   {version:'0.46.0',date:'2026-11-01',title:'普通场景也能选句，运动采集分轮整理',items:['普通场景图片分析共用多句识别：图中编号与候选对应，点击一句带入原句、译文和学习重点，不再调用模型。','分析中立即保存仍继续；多句结果从分析记录打开，保存和刷新后保留所选句，手动修改受到保护。','结束本轮后明确开始新一轮，当前截图、计数和查词界面重置；旧轮次的场景和后台分析保留，不串入新轮。','往期采集可找回截图与未提交词组。来源目录沿用0.45.0，Anki仍独立批准。']},
@@ -2687,6 +2689,8 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
   cloudBootstrapped=true;
   setCloudBusy(true,manual);
   if(manual)setCloudStatus('正在读取云端数据...','info',true);
+  let recoveryHistory;
+  let recoverySettings;
   try{
     await globalThis.DiagnosticStore?.flush();
     if(probe&&cloudRemoteVersions!==null){
@@ -2706,6 +2710,7 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
     const remote=cloudRawMap(data);
     if(mode==='cloud'){
       replaceLocalWithItems(remote);
+      cloudLocalMergePending=false;
       await globalThis.DiagnosticStore?.flush();
       clearCloudDirty(Object.keys(remote),{force:true});
       setCloudStatus('已读取云端最新数据。','good');
@@ -2716,6 +2721,7 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
     const dirtySnapshot=cloudDirtyState.snapshot();
     const rawLocal=rawSyncableItems();
     if(Object.keys(remote).length&&mapsEqual(rawLocal,remote)){
+      cloudLocalMergePending=false;
       clearCloudDirty(dirtySnapshot);
       setCloudStatus('云端数据已是最新。','good');
       if(manual)notify('本机和云端数据已经一致。','good','无需同步');
@@ -2724,6 +2730,7 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
     }
     const local=syncableItems();
     if(Object.keys(remote).length&&mapsEqual(local,remote)){
+      cloudLocalMergePending=false;
       clearCloudDirty(dirtySnapshot);
       setCloudStatus('云端数据已是最新。','good');
       if(manual)notify('本机和云端数据已经一致。','good','无需同步');
@@ -2731,7 +2738,10 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
       return;
     }
     const merged=Object.keys(remote).length?mergeSyncItems(local,remote):local;
+    recoveryHistory=merged[CLOUD_KEYS.history];
+    if(merged[CLOUD_KEYS.settings]!==local[CLOUD_KEYS.settings])recoverySettings=merged[CLOUD_KEYS.settings];
     if(!mapsEqual(local,merged))replaceLocalWithItems(merged);
+    cloudLocalMergePending=false;
     await globalThis.DiagnosticStore?.flush();
     if(!Object.keys(remote).length||!mapsEqual(remote,merged)){
       const result=await replaceCloudWithItems(merged,dirtySnapshot);
@@ -2743,9 +2753,24 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
     if(manual)notify('已自动同步本机和云端数据。','good','同步完成');
     startCloudAutoSync();
   }catch(error){
-    const message=cloudErrorMessage(error,'同步');
+    cloudRemoteVersions=null;
+    if(error?.storageCommit)cloudLocalMergePending=true;
+    let message=cloudErrorMessage(error,'同步');
+    if(error?.storageCommit?.rollbackOk&&error.storageCommit.failedKey===STORAGE_KEYS.history&&
+      StorageState.isQuotaError(error)&&typeof recoverySettings==='string'){
+      try{
+        writeSettings(JSON.parse(recoverySettings));
+        invalidateHistoryDerivedCache();
+        hydrateSettings();
+        message+=' 模型设置已保存到本机，历史仍待同步。';
+      }catch{/* Keep the original sync failure visible if settings also cannot be saved. */}
+    }
     setCloudStatus(message,'bad');
-    notify(message,'bad','同步失败');
+    const recovery=error?.storageCommit&&typeof recoveryHistory==='string'?{
+      label:'导出合并历史',
+      run:()=>downloadText('ai-vocab-tool-sync-recovery-history.json',recoveryHistory),
+    }:null;
+    notify(message,'bad','同步失败',!error?.storageCommit,recovery);
   }finally{
     setCloudBusy(false,false);
     if(lookupRecoveryPending)hydrateLookupTasks();
@@ -2792,6 +2817,7 @@ async function syncAllToCloud(silent=false,{force=false}={}){
   if(cloudSyncBusy){cloudSyncQueued=true;return}
   clearTimeout(cloudSyncDebounceTimer);
   cloudSyncDebounceTimer=null;
+  if(cloudLocalMergePending&&!force)return;
   const keys=force?Object.values(CLOUD_KEYS):cloudDirtyState.keys();
   if(!keys.length)return;
   const dirtySnapshot=cloudDirtyState.snapshot(keys);
@@ -2826,6 +2852,7 @@ function stopCloudAutoSync(){
   if(cloudAutoTimer)clearInterval(cloudAutoTimer);
   cloudAutoTimer=null;
   cloudRemoteVersions=null;
+  cloudLocalMergePending=false;
   clearTimeout(cloudSyncDebounceTimer);
   cloudSyncDebounceTimer=null;
 }

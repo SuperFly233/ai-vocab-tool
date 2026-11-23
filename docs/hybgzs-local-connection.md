@@ -25,6 +25,12 @@ finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
 
 当前电脑的 Windows 任务名为 `Lexi Black and White Cloud Connection`。密码由 Windows 用户加密，后台任务用工作区 `tmp/hybgzs-runtime` 下的加密副本。自动任务在登录时启动；电脑休眠或脱网时网页会提示助手离线。真实黑与白令牌仅交给运行助手的设备，配置里的 Worker 连接码只授权这条转发线路。
 
+Windows 任务通过 `scripts/run-hidden.vbs` 启动助手，无需保留终端窗口。2026-11-23 已停止旧的连接进程，确认静默任务重连后，正式站模型列表仍能返回 `claude-sonnet-5-5`。若网页提示助手离线，在任务计划程序检查上述任务的状态和 `tmp/hybgzs-runtime/startup.log`。
+
+2026-11-23 使用 Chatbox 网页来源 `https://web.chatboxai.app` 检查跨域许可。黑与白与 Lexi 入口均返回 `204`，黑与白只给 `https://ai.hybgzs.com` 放行，Lexi 入口给 Chatbox 来源放行。经 Lexi 入口和直连黑与白分别请求 `claude-sonnet-5-5`，均返回 `200`，响应体的 `model` 均为 `claude-sonnet-5-thinking`。黑与白直连请求编号为 `202611231712148429527455eEVQrYK`，实际模型版本有待黑与白确认。
+
+手机同步修复先发布到 [独立预览 f6ac77ee](https://f6ac77ee.ai-vocab-tool.pages.dev)，线上 201 个文件的 SHA-256 与构建包一致。随后发布到[正式站 0.48.1](https://ai-vocab-tool.pages.dev)，部署 `be0cad27`。正式首页加载 0.48.1，脚本哈希与构建包一致，未登录的同步请求返回 `401`，黑与白入口仍能返回模型列表。实体 iPhone 的历史及模型配置仍待验收。
+
 部署验证于 2026-11-22 完成。正式站同域入口随 Pages 部署 `99232e33` 上线，拒绝无连接码和未许可网页来源。关闭交互调试进程后，Windows 任务独立将正式站 `smartphone` 请求交给黑与白，流式词条完整返回。已登录的 Lexi 页面已选用「黑与白 · 多端 Sonnet 5.5」，并显示云端同步完成。尚未使用实体 iPhone 验收。
 
 ## 单台电脑直接连接
