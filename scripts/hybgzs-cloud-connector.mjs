@@ -61,9 +61,12 @@ async function processModel(socket, job, signal) {
       excerpt += decoder.decode(chunk,{stream:true});
       if (excerpt.length >= 65_536) break;
     }
-    const diagnostic = upstreamFailure(upstream,excerpt,upstreamKey,'browser');
+    const diagnostic = upstreamFailure(upstream,excerpt,upstreamKey,'connector');
+    const requestReference = [headers['X-Oneapi-Request-Id'], headers['CF-Ray']]
+      .find(value => /^[A-Za-z0-9-]{5,64}$/.test(value || '') && !value.includes(upstreamKey));
+    const message = requestReference ? `${diagnostic.error}（请求编号 ${requestReference}）` : diagnostic.error;
     emit('head',{status:upstream.status >= 400 ? upstream.status : 502, headers:{...headers, 'Content-Type':'application/json'}});
-    emit('data',{text:JSON.stringify({error:{message:diagnostic.error}})});
+    emit('data',{text:JSON.stringify({error:{message,code:diagnostic.code}})});
     return emit('end');
   }
   let stream = upstream.body;
