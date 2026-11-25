@@ -45,7 +45,7 @@ Chatbox 提供「导入提供方配置」时，可粘贴下列 JSON，再在设�
 
 当前电脑的 Windows 任务名为 `Lexi Black and White Cloud Connection`。密码由 Windows 用户加密，后台任务用工作区 `tmp/hybgzs-runtime` 下的加密副本。自动任务在登录时启动；电脑休眠或脱网时网页会提示助手离线。真实黑与白令牌仅交给运行助手的设备，配置里的 Worker 连接码只授权这条转发线路。
 
-Windows 任务通过 `scripts/run-hidden.vbs` 启动助手，无需保留终端窗口。2026-11-23 已停止旧的连接进程，确认静默任务重连后，正式站模型列表仍能返回 `claude-sonnet-5-5`。若网页提示助手离线，在任务计划程序检查上述任务的状态和 `tmp/hybgzs-runtime/startup.log`。
+Windows 任务通过 `scripts/run-hidden.vbs` 启动助手，无需保留终端窗口。2026-11-23 已停止旧的连接进程，确认静默任务重连后，正式站模型列表仍能返回 `claude-sonnet-5-5`。任务没有运行时间上限；进程以失败退出时，每隔一分钟重启，最多三次。普通网络断开由助手自行重连。若网页提示助手离线，在任务计划程序检查上述任务的状态和 `tmp/hybgzs-runtime/startup.log`。
 
 2026-11-25 连线复发排查：使用同一个令牌和 `/v1/models`，Node 使用 Windows 用户配置中的代理时返回 `403` HTML（Ray `a600110c6d63f702-NRT`），仅将 `ai.hybgzs.com` 放入该进程的 `NO_PROXY` 后返回 `200` JSON。启动脚本现在保留既有例外并追加这个精确主机名，Windows 系统代理设置未改。重启静默任务后，正式站模型列表与流式生成均返回 `200`，生成请求编号 `20261125184704197319961tBIsz5w1`。
 
