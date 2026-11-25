@@ -1,6 +1,8 @@
 # Project Context
 
-Last updated: 2026-11-23
+Last updated: 2026-11-25
+
+- v0.49.0 candidate adds local Apple image conversion, lossless local quota recovery and merge-before-upload sync. Real HEIC fixture, tablet-sized drag event, large history and scene merge, reload, and bounded media retries verified in isolation. Physical iPad/iPhone sync still requires verification.
 
 - v0.48.1 RELEASED: Pages `be0cad27`, with `99232e33` as the previous production deployment. The official homepage loads 0.48.1, all 201 deployed file hashes match the tested build, anonymous sync returns 401, and the Black and White gateway still lists the configured model. Storage quota recovery was tested with synthetic history in Chromium at 390 and 1440 pixels. Existing iPhone data has not been accepted on-device. No schema changes.
 

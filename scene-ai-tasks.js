@@ -55,24 +55,35 @@
    await update(account,id,{state:'reviewed',saveError:'',autoSaved:true,undo:{id:job.bound.groupId,expected:SceneUI.supplementVersion(job.bound.groupId),patch:before}});
   }catch(error){await update(account,id,{saveError:error.message}).catch(()=>{})}finally{applying.delete(key)}
  }
- async function execute(job,profile,{resume=false}={}){
+ async function execute(job,profile,{resume=false,useCurrentProfile=false}={}){
   if(active.has(job.id))return active.get(job.id);
-  if(resume&&job.options?.capture)blockedCaptureProfiles.delete(job.owner+':'+job.profileHash);
   const controller=new AbortController();controllers.set(job.id,controller);
   const work=async()=>{
-   const account=job.owner;let claimed=false;
+   const account=job.owner;let claimed=false,profileHash=job.profileHash;
    try{
     if(controller.signal.aborted)throw Error('分析已停止，原件和记录保留。');
-    if(account!==owner()||await fingerprint(profile)!==job.profileHash)throw Error('账号或模型配置已变化，未发送旧任务。');
-    await change(account,jobs=>{const live=jobs.find(v=>v.id===job.id);if(!live||!['queued','interrupted','error','cancelled'].includes(live.state)||live.state==='cancelled'&&job.state!=='cancelled')throw Error('任务已停止或由其他页面处理，请刷新状态。');live.state='running';live.startedAt=new Date().toISOString();live.updatedAt=live.startedAt});claimed=true;
+    profileHash=await fingerprint(profile);
+    const switching=profileHash!==job.profileHash;
+    if(account!==owner()||(switching&&!(resume&&useCurrentProfile)))throw Error('账号或模型配置已变化，未发送旧任务。');
+    const currentProfile=getSettings().apiProfiles.find(v=>v.id===profile.id);
+    if(await fingerprint(currentProfile)!==profileHash)throw Error('所选模型配置已变化，请重新选择。');
+    await change(account,jobs=>{
+     const live=jobs.find(v=>v.id===job.id);
+     if(account!==owner()||!live||live.profileHash!==job.profileHash||live.result||!['queued','interrupted','error','cancelled'].includes(live.state)||live.state==='cancelled'&&job.state!=='cancelled')throw Error('任务已停止或由其他页面处理，请刷新状态。');
+     if(switching&&!['interrupted','error','cancelled'].includes(live.state))throw Error('等待中的任务仍由原批次持有，请先停止原任务。');
+     if(switching)Object.assign(live,{profileId:profile.id,profileHash,model:profile.model});
+     live.state='running';live.startedAt=new Date().toISOString();live.updatedAt=live.startedAt;
+    });claimed=true;
     if(account!==owner())throw Error('账号已切换，未发送旧任务。');
-    if(job.options?.capture&&blockedCaptureProfiles.has(job.owner+':'+job.profileHash))throw Error('该模型因权限或限流响应已暂停本批分析；截图已保留，请检查后手动重试。');
+    const captureProfile=account+':'+profileHash;
+    if(resume&&job.options?.capture)blockedCaptureProfiles.delete(captureProfile);
+    if(job.options?.capture&&blockedCaptureProfiles.has(captureProfile))throw Error('该模型因权限或限流响应已暂停本批分析；截图已保留，请检查后手动重试。');
     const result=await SceneAIClient.analyze(profile,job.scene,{...job.options,signal:controller.signal});
     if(controller.signal.aborted||account!==owner())throw Error('分析已停止，原件和记录保留。');
-    if(await fingerprint(getSettings().apiProfiles.find(v=>v.id===profile.id))!==job.profileHash)throw Error('模型配置已变化，旧响应未采用。');
+    if(await fingerprint(getSettings().apiProfiles.find(v=>v.id===profile.id))!==profileHash)throw Error('模型配置已变化，旧响应未采用。');
     try{await update(account,job.id,{result,state:'check',error:'',saveError:''})}catch(error){const current=(await list(account)).find(j=>j.id===job.id);if(!current)throw Error('分析记录已删除，结果未采用。');emergency.set(job.id,{...current,result,state:'check',error:'分析已返回，但本机写入失败。请导出记录，不要刷新。'});signal(account);return result}
     await settleResult(job.id,account);return result;
-   }catch(error){if(job.options?.capture&&/HTTP\s*(429|401|403)/.test(error.message))blockedCaptureProfiles.add(job.owner+':'+job.profileHash);if(claimed)await update(account,job.id,{state:controller.signal.aborted?'cancelled':'error',error:error.message}).catch(()=>{});throw error}
+   }catch(error){if(claimed&&job.options?.capture&&/HTTP\s*(429|401|403)/.test(error.message))blockedCaptureProfiles.add(account+':'+profileHash);if(claimed)await update(account,job.id,{state:controller.signal.aborted?'cancelled':'error',error:error.message}).catch(()=>{});throw error}
    finally{controllers.delete(job.id);active.delete(job.id)}
   };
   const lane=slot++%2,promise=navigator.locks?navigator.locks.request('scene-ai-runtime:'+job.id,{ifAvailable:true},lock=>{if(!lock)throw Error('另一标签页正在执行此任务，请勿重复请求。');return navigator.locks.request('scene-ai-slot:'+lane,work)}):Promise.reject(Error('当前浏览器缺少安全任务锁，请更新浏览器后再分析。'));
@@ -119,7 +130,7 @@
    if(jobs.length>limit){const more=document.createElement('button');more.className='plain-btn';more.textContent=`继续显示 ${Math.min(50,jobs.length-limit)} 条`;more.onclick=()=>{limit+=50;render()};host.append(more)}
    for(const row of host.querySelectorAll('[data-pool-id]')){
     const job=jobs.find(j=>j.id===row.dataset.poolId);row.querySelector('[data-pool-open]').onclick=()=>showResult(job);row.querySelector('[data-pool-remove]').onclick=()=>erase([job.id]);
-    row.querySelector('[data-pool-resume]')?.addEventListener('click',async()=>{try{if(!await askConfirm('重新分析可能再次计费，保留原截图和内容。','重新分析')||!valid())return;const profile=await SceneAI.chooseProfile();if(!profile||!valid())return;await execute(job,profile,{resume:true})}catch(e){status(e.message)}});
+    row.querySelector('[data-pool-resume]')?.addEventListener('click',async()=>{try{if(!await askConfirm('将使用本次所选场景 AI 配置重新分析，可能再次计费。原截图和内容保留。','重新分析')||!valid())return;const profile=await SceneAI.chooseProfile();if(!profile||!valid())return;await execute(job,profile,{resume:true,useCurrentProfile:true})}catch(e){status(e.message)}});
     row.querySelector('[data-pool-undo]')?.addEventListener('click',async()=>{try{if(!valid())return;SceneUI.applySupplement([job.undo],account,{undo:true});await update(account,job.id,{state:'reverted',undo:null})}catch(e){status(e.message)}});
    }
    body.querySelector('[data-pool-clear]').onclick=()=>erase(finished.map(j=>j.id));

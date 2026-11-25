@@ -112,6 +112,13 @@ for (const file of files) {
   await copyFile(join(root, file), target);
 }
 
+for (const [from,to] of [
+  ['fflate/umd/index.js','vendor/fflate.js'],
+  ['fflate/LICENSE','vendor/fflate.LICENSE'],
+  ['heic-to/dist/csp/heic-to.js','vendor/heic-to-1.5.2.js'],
+  ['heic-to/LICENSE','vendor/heic-to.LICENSE'],
+]) await copyFile(join(root,'node_modules',from),join(dist,to));
+
 const retiredLucideTarget=join(dist,'vendor','lucide.min.js');
 await mkdir(dirname(retiredLucideTarget),{recursive:true});
 await writeFile(retiredLucideTarget,'/* Retired: project icons are generated in /icons.js. */\n','utf8');

@@ -2,6 +2,7 @@ dist/
 .wrangler/
 node_modules/
 npm-debug.log*
+/\[26.11.22 images\]/
 tmp/scene-qa/
 tmp/dialog-qa/
 tmp/anki-bridge-venv/

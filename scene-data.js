@@ -40,7 +40,8 @@
     return (Array.isArray(items)?items:[]).flatMap(item=>{
       if(!hashId(item?.id)||!mimeTypes.has(item.mime)||!Number.isInteger(item.size)||item.size<=0||item.size>MAX_FILE_SIZE||found.has(item.id))return [];
       found.add(item.id);
-      return [{id:item.id,name:text(item.name,180)||'素材',mime:item.mime,size:item.size}];
+      const modifiedAt=typeof item.modifiedAt==='string'&&time(item.modifiedAt)?new Date(item.modifiedAt).toISOString():'';
+      return [{id:item.id,name:text(item.name,180)||'素材',mime:item.mime,size:item.size,...(modifiedAt?{modifiedAt}:{})}];
     }).slice(0,MAX_FILES);
   }
   function normalizeScene(item={}){
@@ -97,19 +98,60 @@
     if(bytes.length>=3&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255)return 'image/jpeg';
     if(['GIF87a','GIF89a'].includes(ascii(0,6)))return 'image/gif';
     if(ascii(0,4)==='RIFF'&&ascii(8,12)==='WEBP')return 'image/webp';
+    if(bytes.length>=16&&ascii(4,8)==='ftyp'){
+      const end=Math.min(bytes.length,new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).getUint32(0));
+      const brands=[ascii(8,12)];
+      for(let i=16;i+4<=end;i+=4)brands.push(ascii(i,i+4));
+      if(brands.some(brand=>['avif','avis'].includes(brand)))return 'image/avif';
+      if(brands.some(brand=>['heic','heix','hevc','hevx','heim','heis','hevm','hevs','mif1','msf1'].includes(brand)))return 'image/heic';
+    }
     if(bytes.length>=12&&ascii(4,8)==='ftyp'&&/^(isom|iso[2-9]|mp4[12]|avc1|M4V |MSNV|dash)/.test(ascii(8,12)))return 'video/mp4';
     if(bytes.length>=4&&bytes[0]===26&&bytes[1]===69&&bytes[2]===223&&bytes[3]===163&&ascii(0,4096).includes('webm'))return 'video/webm';
     return '';
   }
-  async function inspectFile(file){
+  const imageAccept='image/png,image/jpeg,image/webp,image/heic,image/heif,image/avif,.heic,.heif,.avif';
+  const convertedImages=new WeakMap();
+  function transferredFiles(transfer){
+    const files=Array.from(transfer?.files||[]);
+    return files.length?files:Array.from(transfer?.items||[]).filter(item=>item.kind==='file').map(item=>item.getAsFile()).filter(Boolean);
+  }
+  async function convertImage(file,mime){
+    const input=new Blob([file],{type:mime});let bitmap;
+    try{bitmap=await root.createImageBitmap(input)}catch{
+      if(mime!=='image/heic')throw new Error('此浏览器无法解码该 AVIF，请尝试导出为 PNG 或 JPEG。');
+      try{
+        const {heicTo}=await import('/vendor/heic-to-1.5.2.js');
+        bitmap=await heicTo({blob:input,type:'bitmap'});
+      }catch{throw new Error('无法解码这张 HEIC／HEIF，请保留原图，或从相册导出为 JPEG 后再试。')}
+    }
+    const canvas=document.createElement('canvas');
+    try{
+      if(!bitmap.width||!bitmap.height||bitmap.width*bitmap.height>24000000)throw new Error('图片超过 2400 万像素，请先缩小。');
+      canvas.width=bitmap.width;canvas.height=bitmap.height;
+      const context=canvas.getContext('2d');
+      context.fillStyle='#fff';context.fillRect(0,0,canvas.width,canvas.height);context.drawImage(bitmap,0,0);
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.94));
+      if(!blob?.size||blob.type!=='image/jpeg'||blob.size>MAX_FILE_SIZE)throw new Error('转换后的 JPEG 无法保存，请先缩小图片。');
+      return blob;
+    }finally{bitmap.close();canvas.width=canvas.height=1}
+  }
+  async function inspectFile(file,{convert=false}={}){
     if(!file||!file.size)throw new Error('文件为空。');
     if(file.size>MAX_FILE_SIZE)throw new Error('单个素材不能超过 20 MB，请先裁剪视频或压缩图片。');
-    const mime=detectMime(new Uint8Array(await file.slice(0,4096).arrayBuffer()));
-    if(!mime)throw new Error('支持 PNG、JPEG、GIF、WebP、MP4 和 WebM；不支持 SVG、网页或其他文件。');
-    const bytes=await file.arrayBuffer();
+    let mime=detectMime(new Uint8Array(await file.slice(0,4096).arrayBuffer()));
+    if(!mime)throw new Error('支持 PNG、JPEG、HEIC／HEIF、AVIF、GIF、WebP、MP4 和 WebM。');
+    let input=file,name=text(file.name,180)||'素材';
+    if(mime==='image/heic'||mime==='image/avif'){
+      if(!convert)throw new Error('该素材需要先转换为 JPEG。');
+      if(!convertedImages.has(file))convertedImages.set(file,convertImage(file,mime).catch(error=>{convertedImages.delete(file);throw error}));
+      input=await convertedImages.get(file);
+      mime='image/jpeg';name=name.replace(/\.[^.]+$/,'').slice(0,175)+'.jpg';
+    }
+    const bytes=await input.arrayBuffer();
     const digest=await root.crypto.subtle.digest('SHA-256',bytes);
     const id=[...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,'0')).join('');
-    return {ref:{id,name:text(file.name,180)||'素材',mime,size:file.size},blob:new Blob([bytes],{type:mime})};
+    const modifiedAt=Number.isFinite(file.lastModified)&&file.lastModified>0&&file.lastModified<=Date.now()?new Date(file.lastModified).toISOString():'';
+    return {ref:{id,name,mime,size:input.size,...(modifiedAt?{modifiedAt}:{})},blob:new Blob([bytes],{type:mime}),converted:input!==file};
   }
   let database=null;
   function openDatabase(){
@@ -136,7 +178,7 @@
   }
   const getFile=id=>transaction('files','readonly',store=>store.get(id));
   async function putFile(file){
-    const {ref,blob}=await inspectFile(file);
+    const {ref,blob}=await inspectFile(file,{convert:true});
     const previous=await getFile(ref.id);
     if(!previous)await transaction('files','readwrite',store=>store.put({ref,blob,uploadedFor:[]},ref.id));
     return ref;
@@ -147,5 +189,5 @@
   const deleteDraft=key=>transaction('drafts','readwrite',store=>store.delete(key));
   const clearPreviews=()=>transaction('drafts','readwrite',store=>{const request=store.openCursor();request.onsuccess=()=>{const cursor=request.result;if(!cursor)return;if(String(cursor.key).startsWith('thumbnail-v1:'))cursor.delete();cursor.continue()};return null});
   const mediaReferences=scene=>[...new Map([...(scene.media||[]),...(scene.mediaEdits||[]).filter(row=>!row.privateOriginal&&!root.AnnotationData?.privateOriginal(row.params?.annotations)).map(row=>row.original)].filter(Boolean).map(ref=>[ref.id,ref])).values()];
-  root.SceneData={MAX_FILE_SIZE,MAX_FILES,hashId,mimeTypes,sourceUrl,highlights,sameMediaScene,normalizeMedia,normalizeScene,mediaReferences,reconcile,mergeOrganization,detectMime,inspectFile,getFile,putFile,putRecord,getDraft,putDraft,deleteDraft,clearPreviews};
+  root.SceneData={MAX_FILE_SIZE,MAX_FILES,hashId,mimeTypes,imageAccept,transferredFiles,sourceUrl,highlights,sameMediaScene,normalizeMedia,normalizeScene,mediaReferences,reconcile,mergeOrganization,detectMime,inspectFile,getFile,putFile,putRecord,getDraft,putDraft,deleteDraft,clearPreviews};
 })(globalThis);

@@ -36,6 +36,60 @@ const server=require('./browser-test-server.cjs').createServer();
       await page.reload();await page.waitForFunction(()=>typeof getHistory==='function');
       assert.equal(await page.evaluate(()=>getHistory().length),300);
       assert.equal(await page.evaluate(()=>getHistory().every(row=>row.result.summary.length===10000)),true);
+      if(width===390){
+        const quota=await page.evaluate(async()=>{
+          await appReady;
+          await cloudInitPromise;
+          const local=getHistory();
+          const remote=local.map(row=>({
+            ...row,id:row.id+1000,query:'Remote '+row.query,
+            result:{...row.result,headword:{...row.result.headword,title:'Remote '+row.query}},
+            rolls:[],
+          }));
+          const scene=id=>({id,groupId:id,title:id,quote:'This entry is preserved.',createdAt:'2026-11-22T00:00:00Z'});
+          writeSettings({...getSettings(),sceneLibrary:[scene('tablet-scene')]});
+          const cloudRows=[
+            {key:CLOUD_KEYS.history,value:{raw:JSON.stringify(remote)},updated_at:'2026-11-22T00:00:00Z'},
+            {key:CLOUD_KEYS.settings,value:{raw:JSON.stringify({...getSettings(),sceneLibrary:[scene('phone-scene')]})},updated_at:'2026-11-22T00:00:00Z'},
+          ];
+          let uploads=0,uploaded;
+          cloudUser={id:'quota-fixture'};
+          cloudClient={from:()=>({
+            select:()=>({eq:()=>({in:async()=>({data:cloudRows})})}),
+            upsert:async rows=>{uploads++;uploaded=rows;return {data:[]}},
+          })};
+          markCloudDirty(CLOUD_KEYS.history);
+          const before=localStorage.getItem(STORAGE_KEYS.history);
+          const codec=window.fflate;
+          window.fflate=null;
+          await bootstrapCloudSync('merge',true);
+          await syncAllToCloud(true);
+          await bootstrapCloudSync('merge',false,{probe:true});
+          const failed={
+            uploads,historyUnchanged:before===localStorage.getItem(STORAGE_KEYS.history),
+            blocked:cloudLocalMergePending,dirty:cloudDirtyState.has(CLOUD_KEYS.history),
+            ignoredVersion:cloudRemoteVersions===null,message:els.settingsSyncStatus.textContent,
+          };
+          window.fflate=codec;
+          await bootstrapCloudSync('merge',true);
+          const merged=getHistory();
+          const uploadedHistory=uploaded?.find(row=>row.key===CLOUD_KEYS.history)?.value?.raw;
+          return {failed,uploads,total:merged.length,cloudTotal:JSON.parse(uploadedHistory||'[]').length,scenes:getSettings().sceneLibrary.map(row=>row.id).sort(),compressed:localStorage.getItem(STORAGE_KEYS.history).startsWith('lexi-zlib-v1:'),
+            intact:merged.every(item=>item.note==='preserved'&&item.result.summary.length===10000),dirty:cloudDirtyState.has(CLOUD_KEYS.history)};
+        });
+        assert.equal(quota.failed.uploads,0,'failed local merge cannot upload the stale snapshot');
+        assert.ok(quota.failed.historyUnchanged&&quota.failed.blocked&&quota.failed.dirty&&quota.failed.ignoredVersion);
+        assert.match(quota.failed.message,/浏览器本地空间已满/,'focus retry cannot report a successful sync');
+        assert.equal(quota.uploads,1);
+        assert.equal(quota.total,600);
+        assert.equal(quota.cloudTotal,600,'cloud continues to receive interoperable JSON');
+        assert.deepEqual(quota.scenes,['phone-scene','tablet-scene']);
+        assert.ok(quota.compressed&&quota.intact&&!quota.dirty);
+        await page.reload();
+        await page.waitForFunction(()=>getHistory().length===600);
+        assert.deepEqual(await page.evaluate(()=>getSettings().sceneLibrary.map(row=>row.id).sort()),['phone-scene','tablet-scene']);
+        console.log('PASS quota recovery: 600 local and remote entries saved losslessly, uploaded once, and readable after reload');
+      }
       fs.mkdirSync(path.join(__dirname,'../tmp/quota-qa'),{recursive:true});
       await page.screenshot({path:path.join(__dirname,`../tmp/quota-qa/history-${width}.png`)});
       console.log(`PASS ${width}: real quota reproduced, merged 300 entries losslessly, ${Math.round(100*(1-result.rawSize/result.fullSize))}% smaller, reload intact`);

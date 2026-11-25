@@ -188,12 +188,13 @@ const ABOUT_RELEASE_LIMIT=3;
 const HISTORY_NORMALIZED=Symbol('historyNormalized');
 const APP_INFO={
   name:'Lexi酱',
-  version:'0.48.1',
+  version:'0.49.0',
   releaseDate:'2026-11-08',
   site:'https://ai-vocab-tool.pages.dev',
   repo:'https://github.com/SuperFly233/ai-vocab-tool',
 };
 const CHANGELOG=[
+  {version:'0.49.0',date:'2026-11-25',title:'苹果图片导入与同步恢复',items:['支持拖入和选取 HEIC、HEIF 与 AVIF，设备上转换后可预览和识别。','本地空间不足时尝试无损压缩历史与设置，云同步先合并两端记录。批量收集的场景图片进入上传队列。']},
   {version:'0.48.1',date:'2026-11-23',title:'手机同步失败后可恢复',items:['本地存储不足时保留原历史，暂停旧数据的后台上传，并可导出本轮合并历史。','保存失败后可以重新同步。历史写入失败但模型设置仍能存下时，先保留模型设置。']},
   {version:'0.48.0',date:'2026-11-22',title:'黑与白本机连接',items:['可选用 Windows 本机连接请求黑与白模型，用于查词、追问、模型列表和截图识别。公益站令牌由本机进程使用，Lexi 配置填写临时连接码。','本机连接失败时显示启动进程及浏览器授权提示。']},
   {version:'0.47.0',date:'2026-11-08',title:'批量素材处理与独立学习',items:['素材处理统一导入图片、复用过往分析和补全旧场景；完整对话自动收集，自动查词每批最多20次。','全站只保留一个素材处理入口，学习拥有独立页面，不再藏在场景浏览内。','本机FSRS-6支持场景与历史词条明确加入、四档评分、到期优先、暂停、撤销、记录、估计曲线及导出恢复。','切页面不取消已提交任务；刷新不自动重复生成，账号、内容指纹和版本冲突受到保护。记忆云同步、真实模型质量和实体手机仍独立验收，Anki仍需确认。']},
@@ -1224,7 +1225,7 @@ function readJSON(key,fallback){
 }
 function commitStorageChanges(changes){
   const storage=globalThis.DiagnosticStore?.storage(localStorage)||localStorage;
-  const result=StorageState.writeBatch(storage,changes);
+  const result=StorageState.writeWithQuotaRecovery(storage,changes);
   if(result.ok)return result;
   const error=result.error instanceof Error?result.error:new Error('浏览器本地存储写入失败');
   error.storageCommit=result;
@@ -1479,7 +1480,7 @@ function renderAuthGate(){
     els.authStatus.textContent=cloudClient?'未登录。可以登录或离线使用。':`${cloudUnavailableMessage()} 可以离线使用。`;
   }
   if(els.storageStatus){
-    els.storageStatus.textContent=(globalThis.DiagnosticStore?.available?'历史与设置 localStorage，诊断日志 IndexedDB':'localStorage，本机本浏览器记录')+(cloudUser?' · Supabase 自动同步':'。');
+    els.storageStatus.textContent=(globalThis.DiagnosticStore?.available?'本机历史与设置支持无损压缩，诊断日志保存在 IndexedDB':'本机历史与设置支持无损压缩')+(cloudUser?' · Supabase 自动同步':'。');
   }
   if(!couldEnter&&canEnterApp())focusQueryInput();
   window.dispatchEvent(new Event('lexi-auth-context'));
@@ -2691,11 +2692,14 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
   if(manual)setCloudStatus('正在读取云端数据...','info',true);
   let recoveryHistory;
   let recoverySettings;
+  const owner=cloudUser.id;
   try{
+    StorageState.verifyReadable(localStorage);
     await globalThis.DiagnosticStore?.flush();
-    if(probe&&cloudRemoteVersions!==null){
+    if(probe&&cloudRemoteVersions!==null&&!cloudDirtyState.size()){
       try{
         const versions=SyncState.versionMap(await fetchCloudVersions());
+        if(cloudUser?.id!==owner)return;
         if(mapsEqual(versions,cloudRemoteVersions)){
           setCloudStatus('云端数据没有变化。','good');
           startCloudAutoSync();
@@ -2706,6 +2710,7 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
       }
     }
     const data=await fetchCloudRows();
+    if(cloudUser?.id!==owner)return;
     rememberCloudVersions(data);
     const remote=cloudRawMap(data);
     if(mode==='cloud'){
@@ -2744,7 +2749,8 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
     cloudLocalMergePending=false;
     await globalThis.DiagnosticStore?.flush();
     if(!Object.keys(remote).length||!mapsEqual(remote,merged)){
-      const result=await replaceCloudWithItems(merged,dirtySnapshot);
+      const changed=Object.fromEntries(Object.entries(merged).filter(([key,value])=>value!==remote[key]));
+      const result=await replaceCloudWithItems(changed,dirtySnapshot);
       if(result.error)throw result.error;
     }else{
       clearCloudDirty(dirtySnapshot);
@@ -2775,7 +2781,7 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
     setCloudBusy(false,false);
     if(lookupRecoveryPending)hydrateLookupTasks();
     flushQueuedCloudSync();
-    if(manual)SceneUI.syncPending(SceneUI.sceneGroups().map(group=>group.scene.groupId));
+    if(manual&&cloudUser?.id===owner)SceneUI.syncPending(SceneUI.sceneGroups().map(group=>group.scene.groupId),{retry:true});
   }
 }
 async function uploadItemsToCloud(items,dirtySnapshot={}){
@@ -2818,6 +2824,10 @@ async function syncAllToCloud(silent=false,{force=false}={}){
   clearTimeout(cloudSyncDebounceTimer);
   cloudSyncDebounceTimer=null;
   if(cloudLocalMergePending&&!force)return;
+  if(!force){
+    if(cloudDirtyState.size())await bootstrapCloudSync('merge',!silent);
+    return;
+  }
   const keys=force?Object.values(CLOUD_KEYS):cloudDirtyState.keys();
   if(!keys.length)return;
   const dirtySnapshot=cloudDirtyState.snapshot(keys);

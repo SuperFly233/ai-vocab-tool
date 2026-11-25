@@ -48,7 +48,9 @@
     const settings=getSettings(),existing=new Map(sceneGroups().map(g=>[g.scene.groupId,g.scene])),deleted=new Set((settings.sceneLibraryTombstones||[]).map(t=>t.key));
     const fresh=records.filter(s=>{if(deleted.has(s.id)||deleted.has(s.groupId))throw Error('场景曾被删除，未自动恢复。');return !existing.has(s.groupId)});
     if(fresh.length){const data=SceneData.reconcile([...(settings.sceneLibrary||[]),...fresh],settings.sceneLibraryTombstones);if(!setSettings({...settings,sceneLibrary:data.items,sceneLibraryTombstones:data.tombstones,updatedAt:new Date().toISOString()}))throw Error('场景保存失败，原件和结果保留。');}
-    renderHub();return records.map(s=>s.groupId);
+    renderHub();
+    syncPending(records.map(s=>s.groupId));
+    return records.map(s=>s.groupId);
   }
   function planFushi(rows,account){
     if((cloudUser?.id||'local')!==account)throw new Error('账号已切换，未导入其他账号的来源。');
@@ -213,7 +215,7 @@
       <form id="scene-editor-form"><div class="scene-editor-body">
       ${!item&&(!standalone||fromHome)?`<section class="scene-editor-section scene-query-context">${field('entryTitle','单词或词组',query,true)}<div class="scene-field-pair">${field('lookupDirection','语言方向（可选）',els.direction.value)}${field('lookupNote','侧重点（可选）',els.note.value)}</div></section>`:''}
       <section class="scene-editor-section scene-content-fields">
-      <div class="scene-capture-grid"><div class="scene-drop" role="group" aria-label="场景素材"><button type="button" class="scene-drop-target" data-scene-action="pick">${icon('image-plus')}<strong>添加图片、GIF 或视频</strong><small>PNG / JPEG / GIF / WebP · MP4 / WebM · 每文件 20 MB</small></button><input id="scene-file-picker" type="file" accept="image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm" multiple hidden><div id="scene-file-list"></div></div><div class="scene-text-content">
+      <div class="scene-capture-grid"><div class="scene-drop" role="group" aria-label="场景素材"><button type="button" class="scene-drop-target" data-scene-action="pick">${icon('image-plus')}<strong>添加图片、GIF 或视频</strong><small>PNG / JPEG / HEIC / HEIF / AVIF / GIF / WebP · MP4 / WebM · 每文件 20 MB</small></button><input id="scene-file-picker" type="file" accept="${SceneData.imageAccept},image/gif,video/mp4,video/webm" multiple hidden><div id="scene-file-list"></div></div><div class="scene-text-content">
       <div class="scene-field-pair">${field('quote','原句 / 场景内容',scene.quote,true)}${field('exampleHighlights','原句高亮（可选）',scene.exampleHighlights.join('\n'),true)}</div>
       <div class="scene-field-pair">${field('translation','译文（可选）',scene.translation,true)}${field('translationHighlights','译文高亮（可选）',scene.translationHighlights.join('\n'),true)}</div>
       </div></div>
@@ -251,10 +253,10 @@
       for(const [key,value] of Object.entries(source))layer.querySelector(`[name="${key}"]`).value=value;
     });
     layer.querySelector('#scene-file-picker').addEventListener('change',event=>{addFiles(event.target.files);event.target.value=''});
-    layer.addEventListener('paste',event=>{const files=[...event.clipboardData.files];if(files.length){event.preventDefault();addFiles(files)}});
+    layer.addEventListener('paste',event=>{const files=SceneData.transferredFiles(event.clipboardData);if(files.length){event.preventDefault();addFiles(files)}});
     layer.addEventListener('dragover',event=>{if([...event.dataTransfer.types].includes('Files')){event.preventDefault();layer.classList.add('dragging')}});
     layer.addEventListener('dragleave',event=>{if(!layer.contains(event.relatedTarget))layer.classList.remove('dragging')});
-    layer.addEventListener('drop',event=>{event.preventDefault();layer.classList.remove('dragging');addFiles(event.dataTransfer.files)});
+    layer.addEventListener('drop',event=>{event.preventDefault();layer.classList.remove('dragging');addFiles(SceneData.transferredFiles(event.dataTransfer))});
     layer.querySelector('form').addEventListener('submit',event=>{event.preventDefault();save(false,!editor?.historyId)});
     layer.addEventListener('keydown',event=>{if(event.isComposing||event.keyCode===229)return;if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)){event.preventDefault();save(false,!editor?.historyId)}});
     renderFiles();editor.ai=root.SceneAI?.attachEditor(layer,{read:readForm,owner:editor.owner,newScene:editor.newScene,taskId:analysisTaskId,setSource:patch=>{if(editor)Object.assign(editor.scene,patch)},identity:()=>editor,object:editor,restore:scene=>{if(editor){editor.scene={...structuredClone(scene),id:editor.scene.id,groupId:editor.scene.groupId};pairForm.elements.quote.value=scene.quote||'';pairForm.elements.translation.value=scene.translation||'';editor.pairs.reload(scene);renderFiles()}},setMeta:(targets,analysis)=>{if(editor){editor.scene.learningTargets=targets;editor.scene.aiAnalysis=analysis}}});editor.directory=root.SourceDirectory?.attachEditor(layer,{read:readForm,set:patch=>{if(editor)Object.assign(editor.scene,patch)}});editor.initial=editorState();layer.querySelector('[name="entryTitle"],textarea')?.focus();
@@ -653,13 +655,13 @@
     await open(id,key);await addFiles(files);
   }
   document.addEventListener('paste',event=>{
-    if(!editor)receiveOutsideEditor(event,[...(event.clipboardData?.files||[])]);
+    if(!editor)receiveOutsideEditor(event,SceneData.transferredFiles(event.clipboardData));
   },true);
   document.addEventListener('dragover',event=>{
     if(!editor&&event.target.closest?.('#workspace,#modal-card-page,#scene-hub')&&[...event.dataTransfer.types].includes('Files'))event.preventDefault();
   },true);
   document.addEventListener('drop',event=>{
-    if(!editor)receiveOutsideEditor(event,[...(event.dataTransfer?.files||[])]);
+    if(!editor)receiveOutsideEditor(event,SceneData.transferredFiles(event.dataTransfer));
   },true);
   addEventListener('pagehide',event=>{if(!event.persisted){for(const url of urls.values())URL.revokeObjectURL(url);urls.clear()}});
   async function downloadAsset(id,name=''){
@@ -670,7 +672,7 @@
       link.href=url;link.download=name||ref.name;link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
     }catch(error){notify(error.message,'bad','素材下载')}
   }
-  async function syncScene(id,sceneId,announce=false){
+  async function syncScene(id,sceneId,announce=false,retry=announce){
     const scene=findScene(id,sceneId);if(!scene)return;
     if(!cloudUser){if(announce)notify('素材已在本机保存，登录后自动同步。','info','场景素材');return}
     const owner=cloudUser.id,key=syncKey(scene.id);
@@ -683,7 +685,7 @@
       showError('');
       for(const ref of SceneData.mediaReferences(scene)){
         if(cloudUser?.id!==owner)return;
-        await SceneMedia.upload(ref,()=>{},{retry:announce});
+        await SceneMedia.upload(ref,()=>{},{retry});
       }
       showError('');if(announce&&cloudUser?.id===owner)notify('场景素材已同步。','good','场景记忆');
     }
@@ -691,15 +693,15 @@
   }
   let syncJob=null;
   const syncGroups=new Map();
-  function syncPending(groupIds=[]){
+  function syncPending(groupIds=[],{retry=false}={}){
     if(!cloudUser||!groupIds.length)return syncJob;
     const owner=cloudUser.id;
-    let queued=syncGroups.get(owner);if(!queued){queued=new Set();syncGroups.set(owner,queued)}
-    groupIds.forEach(id=>queued.add(id));
+    let queued=syncGroups.get(owner);if(!queued){queued=new Map();syncGroups.set(owner,queued)}
+    groupIds.forEach(id=>queued.set(id,retry||queued.get(id)||false));
     if(syncJob)return syncJob;
     syncJob=(async()=>{
      while(queued.size&&cloudUser?.id===owner){
-      const allowed=new Set(queued);queued.clear();
+      const allowed=new Map(queued);queued.clear();
       for(const [id,scene] of [...getHistory().flatMap(item=>scenes(item).map(scene=>[item.id,scene])),...library().map(scene=>['library',scene])]){
         if(!scene.media.length||cloudUser?.id!==owner||!allowed.has(scene.groupId))continue;
         let pending=false;
@@ -707,10 +709,14 @@
           const record=await SceneData.getFile(ref.id);
           if(record?.blob&&!record.uploadedFor?.includes(owner))pending=true;
         }
-        if(pending)await syncScene(id,scene.id,false);
+        if(pending)await syncScene(id,scene.id,false,allowed.get(scene.groupId));
       }
      }
-    })().catch(error=>pushLog(error.message,'warn','素材同步')).finally(()=>{syncGroups.delete(owner);syncJob=null;const next=syncGroups.get(cloudUser?.id);if(next?.size)syncPending([...next])});
+    })().catch(error=>pushLog(error.message,'warn','素材同步')).finally(()=>{
+      syncGroups.delete(owner);syncJob=null;
+      const next=syncGroups.get(cloudUser?.id);
+      if(next?.size)syncPending([...next.keys()]);
+    });
     return syncJob;
   }
   function renderReview(card){

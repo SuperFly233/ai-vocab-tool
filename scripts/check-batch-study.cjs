@@ -24,12 +24,66 @@ const sentence=(quote,phrase,meaning)=>({title:'公开工作',quote,translation:
   if(width===390&&theme==='dark'){
    await page.evaluate(async()=>{const account=cloudUser?.id||'local',scene=SceneData.normalizeScene({id:'legacy-fixture',groupId:'legacy-fixture',title:'过往结果',quote:'Saved legacy context.',createdAt:new Date().toISOString()}),profile=getSettings().apiProfiles.find(p=>p.id==='vision'),job=await SceneAITasks.create(profile,scene,{autoApply:false});await SceneAITasks.update(account,job.id,{state:'check',result:{title:'过往结果',quote:'Saved legacy context.',translation:'过去的语境。',learningTargets:[{id:'old-target',phrase:'legacy',meaning:'过去保留的',kind:'phrase'}],model:'fixture',generatedAt:new Date().toISOString()}})});
    await page.locator('[data-processing-tab="records"]').click();await page.locator('[data-processing-select]').check();await page.locator('[data-processing-start]').click();await page.waitForFunction(()=>document.querySelector('[data-processing-status]')?.textContent.includes('已加入处理列表'));await page.locator('[data-processing-select]').first().check();await page.locator('[data-processing-start]').click();await page.waitForFunction(()=>document.querySelector('[data-processing-status]')?.textContent.includes('本批处理结束'));assert.equal(analyses,1,'old successful results reused with no model');
+   const oldJobId=await page.evaluate(async()=>{
+    const scene={...(await ProcessingPage.read()).rows.find(row=>row.name==='synthetic.png').scene,id:'old-connection',groupId:'old-connection',title:'旧配置待处理'};
+    const profile={id:'retired',model:'old-model',apiUrl:'https://retired.example.com/v1/chat/completions',apiKey:'synthetic-retired'};
+    const job=await SceneAITasks.create(profile,scene,{capture:true,useImage:true,autoApply:false});
+    await SceneAITasks.update('local',job.id,{state:'error',error:'Old connection failed'});
+    const pool=await SceneData.getDraft('scene-ai-task-pool:local');
+    pool.jobs.push(...Array.from({length:117},(_,index)=>({...job,id:'old-'+index,state:'error',scene:{...scene,title:'积压 '+index,media:[]}})));
+    await SceneData.putDraft('scene-ai-task-pool:local',pool);
+    return job.id;
+   });
+   await page.locator('[data-processing-tab="records"]').click();
+   assert.equal(await page.locator('[data-processing-row]').count(),100);
+   await page.getByRole('button',{name:'显示全部 118 条记录',exact:true}).click();
+   await page.waitForFunction(()=>document.querySelectorAll('[data-processing-row]').length===118);
+   await page.getByRole('checkbox',{name:'选择 旧配置待处理',exact:true}).check();
+   await page.locator('[data-processing-start]').click();
+   const oldRow=page.locator('[data-processing-row]').filter({hasText:'旧配置待处理'});
+   await oldRow.locator('[data-processing-select]').check();
+   await page.locator('[data-processing-start]').click();
+   await page.waitForFunction(()=>document.querySelector('[data-processing-status]')?.textContent.includes('本批处理结束'));
+   assert.equal(analyses,2,'one request on current configuration');
+   const retried=await page.evaluate(async id=>(await SceneAITasks.list()).find(job=>job.id===id),oldJobId);
+   assert.equal(retried.profileId,'vision');
+   assert.equal(retried.model,'fixture-vision');
+   assert.equal(retried.result.dialogues.length,2);
+   assert.equal(retried.scene.media.length,1,'recovery retains original media');
    const body=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=300;c.height=200;c.getContext('2d').fillRect(0,0,300,200);return c.toDataURL().split(',')[1]});
    await page.route('https://vision.example.com/v1/chat/completions',async route=>{const content=route.request().postDataJSON().messages[0].content;if(content[0].text.startsWith('Read only'))return route.fulfill({json:{choices:[{message:{content:await page.evaluate(url=>qaCodes[url],content[1].image_url.url)}}]}});analyses++;const phrases=Array.from({length:20},(_,i)=>'word'+i),quote=phrases.join(' ');return route.fulfill({json:{choices:[{message:{content:JSON.stringify({dialogues:[{...sentence(quote,'word0','词0'),learningTargets:phrases.map(p=>({phrase:p,meaning:p+'的语境义',kind:'phrase'}))},{...sentence(quote+' again.','word0','再次使用'),learningTargets:phrases.map(p=>({phrase:p,meaning:p+'的语境义',kind:'phrase'}))}]})}}]}})});
    await page.locator('[data-processing-files]').setInputFiles({name:'budget.png',mimeType:'image/png',buffer:Buffer.from(body,'base64')});await page.waitForFunction(()=>document.querySelector('[data-processing-status]')?.textContent.includes('已保存 1 张原件'));await page.locator('[data-processing-auto-query]').check();await page.locator('[data-processing-start]').click();await page.waitForFunction(()=>document.querySelector('[data-processing-status]')?.textContent.includes('本批处理结束'),null,{timeout:90000});assert.equal(lookups,22,'twenty-query budget enforced across dialogue scenes '+JSON.stringify(await page.evaluate(()=>ProcessingPage.read())));assert.equal((await page.evaluate(()=>ProcessingPage.read())).runs.at(-1).used,20);
    await page.locator('#nav-study').click();await page.locator('[data-study-tab="select"]').click();await page.locator('[data-study-target][data-study-enrolled=false]').first().check();await page.locator('[data-study-enroll]').click();await page.locator('[data-study-start]').click();await page.locator('[data-study-reveal]').click();const before=await page.evaluate(()=>StudyLedger.read());await page.evaluate(()=>{window.realStore=LearningStore;window.LearningStore={...realStore,atomic:async()=>{throw Error('Synthetic storage failure')}}});await page.locator('[data-study-rating="3"]').click();await page.waitForFunction(()=>document.querySelector('[data-study-status]').textContent.includes('Synthetic storage failure'));assert.deepEqual(await page.evaluate(()=>StudyLedger.read()),before,'failed transaction does not advance');await page.evaluate(()=>window.LearningStore=realStore);
    const change=await page.evaluate(async()=>{const s=(await StudyLedger.read()).states.find(s=>s.card.reps===0),value=StudyPage.candidates().find(v=>StudyLedger.key(v)===StudyLedger.key(s));const changed={...value,scene:{...value.scene,quote:value.scene.quote+' Changed.'}};try{await StudyLedger.rate(s,3,changed);return false}catch{return true}});assert.equal(change,true,'content fingerprint protects review');
    await page.evaluate(()=>{cloudUser={id:'other-account'};document.dispatchEvent(new Event('lexi-auth-context'))});await page.waitForFunction(()=>document.querySelector('[data-study-stats]')?.textContent.includes('新内容 0'));assert.equal((await page.evaluate(()=>StudyLedger.read())).states.length,0,'account-isolated study');
+  }
+  if(process.env.QA_HEIC_PATH){
+   await page.goto((process.env.QA_ORIGIN||`http://127.0.0.1:${server.address().port}` )+'/processing');
+   await page.locator('[data-processing-files]').waitFor({state:'attached'});
+   const heic=fs.readFileSync(process.env.QA_HEIC_PATH);
+   const original=await page.evaluate(async bytes=>{
+    const file=new File([Uint8Array.from(bytes)],'ipad-test.heic',{type:'',lastModified:1733011200000});
+    const transfer={files:[],types:['Files'],items:[{kind:'file',getAsFile:()=>file}]};
+    const event=new Event('drop',{bubbles:true,cancelable:true});
+    Object.defineProperty(event,'dataTransfer',{value:transfer});
+    document.querySelector('[data-processing-list]').dispatchEvent(event);
+    return SceneData.detectMime(Uint8Array.from(bytes.slice(0,4096)));
+   },[...heic]);
+   assert.equal(original,'image/heic');
+   await page.waitForFunction(()=>document.querySelector('[data-processing-status]')?.textContent.includes('1 张已转换为 JPEG'));
+   const imported=await page.evaluate(async()=>{
+    const row=(await ProcessingPage.read()).rows.find(item=>item.name==='ipad-test.heic');
+    const ref=row?.scene.media[0],record=ref&&await SceneData.getFile(ref.id);
+    return {ref,bytes:record&&Array.from(new Uint8Array(await record.blob.slice(0,3).arrayBuffer()))};
+   });
+   assert.equal(imported.ref.name,'ipad-test.jpg');
+   assert.equal(imported.ref.mime,'image/jpeg');
+   assert.equal(imported.ref.modifiedAt,new Date(1733011200000).toISOString());
+   assert.deepEqual(imported.bytes,[255,216,255]);
+   const navRows=await page.locator('.nav > .nav-item:visible').evaluateAll(items=>new Set(items.map(item=>Math.round(item.getBoundingClientRect().top))).size);
+   assert.equal(navRows,1,'tablet navigation keeps all tabs in one row');
+   await page.screenshot({path:`tmp/batch-study047/heic-${width}-${theme}.png`});
+   console.log('PASS HEIC drag-in: real HEIC bytes converted to stored JPEG and file date retained');
   }
   assert.deepEqual(errors,[]);await context.close();console.log(`PASS ${width}/${theme}: UI batch originals/dedupe, HTTP fixtures, auto collection/query, explicit independent FSRS, front/back/four grades, doubleclick/Undo/refresh, bounds.`);
  }
