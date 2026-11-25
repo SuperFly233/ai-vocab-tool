@@ -47,6 +47,8 @@ Chatbox 提供「导入提供方配置」时，可粘贴下列 JSON，再在设�
 
 Windows 任务通过 `scripts/run-hidden.vbs` 启动助手，无需保留终端窗口。2026-11-23 已停止旧的连接进程，确认静默任务重连后，正式站模型列表仍能返回 `claude-sonnet-5-5`。若网页提示助手离线，在任务计划程序检查上述任务的状态和 `tmp/hybgzs-runtime/startup.log`。
 
+2026-11-25 连线复发排查：使用同一个令牌和 `/v1/models`，Node 使用 Windows 用户配置中的代理时返回 `403` HTML（Ray `a600110c6d63f702-NRT`），仅将 `ai.hybgzs.com` 放入该进程的 `NO_PROXY` 后返回 `200` JSON。启动脚本现在保留既有例外并追加这个精确主机名，Windows 系统代理设置未改。重启静默任务后，正式站模型列表与流式生成均返回 `200`，生成请求编号 `20261125184704197319961tBIsz5w1`。
+
 2026-11-23 使用 Chatbox 网页来源 `https://web.chatboxai.app` 检查跨域许可。黑与白与 Lexi 入口均返回 `204`，黑与白只给 `https://ai.hybgzs.com` 放行，Lexi 入口给 Chatbox 来源放行。经 Lexi 入口和直连黑与白分别请求 `claude-sonnet-5-5`，均返回 `200`，响应体的 `model` 均为 `claude-sonnet-5-thinking`。黑与白直连请求编号为 `202611231712148429527455eEVQrYK`，实际模型版本有待黑与白确认。
 
 [黑与白 11 月 6 日事故通报](https://linux.do/t/topic/3133739) 证实站方在 11 月初轮换密钥并引入防护，旧令牌会收到 `401`，新防护也曾导致 `401` 偏多。通报未记载浏览器跨域策略的变更时间；11 月 23 日的预检只证实实测时的跨域限制。

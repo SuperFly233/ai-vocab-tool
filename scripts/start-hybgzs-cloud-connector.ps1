@@ -35,6 +35,13 @@ function Read-ProtectedValue([securestring]$Value) {
     finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
 }
 
+# Keep the configured proxy for the Cloudflare connection. The upstream API
+# rejects some proxy exits, so send only this exact host directly.
+$proxyExceptions = ($env:NO_PROXY -split '[,\s]+') | Where-Object { $_ }
+if ($proxyExceptions -notcontains 'ai.hybgzs.com') {
+    $env:NO_PROXY = (@($proxyExceptions) + 'ai.hybgzs.com') -join ','
+}
+
 @((Read-ProtectedValue $credentials.ConnectorToken), (Read-ProtectedValue $credentials.UpstreamKey)) |
     & $NodePath --use-env-proxy $scriptPath $Worker
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
