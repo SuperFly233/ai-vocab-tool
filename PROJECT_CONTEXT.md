@@ -2,7 +2,7 @@
 
 Last updated: 2026-11-25
 
-- v0.49.0 candidate adds local Apple image conversion, lossless local quota recovery and merge-before-upload sync. Real HEIC fixture, tablet-sized drag event, large history and scene merge, reload, and bounded media retries verified in isolation. Physical iPad/iPhone sync still requires verification.
+- v0.49.0 RELEASED: runtime 9b9fa4b, preview fe459a17 and production c02b9395. Both matched 205 SHA-256 resources and the existing authentication gates. Real HEIC fixture drag at 768px, 600-record quota recovery with two independently created scenes, reload, and bounded media retries passed in isolation. Local compression activates on quota failure. Refresh old same-browser tabs before use. Physical iPad/iPhone data verification is pending. HEIC runtime uses the pinned [heic-to 1.5.2 source](https://github.com/hoppergee/heic-to/tree/f37af866f9aa6212ddc84b67a279c9f2386aba4f) with its license distributed alongside the module.
 
 - v0.48.1 RELEASED: Pages `be0cad27`, with `99232e33` as the previous production deployment. The official homepage loads 0.48.1, all 201 deployed file hashes match the tested build, anonymous sync returns 401, and the Black and White gateway still lists the configured model. Storage quota recovery was tested with synthetic history in Chromium at 390 and 1440 pixels. Existing iPhone data has not been accepted on-device. No schema changes.
 
