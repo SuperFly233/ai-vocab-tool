@@ -2,7 +2,7 @@
 
 Last updated: 2026-11-29
 
-- v0.49.1 candidate: account-menu immediate sync always pulls and merges; manual writes are verified with cloud read-back. The account diagnostic reports counts, row versions, merge stage, and locally observed media state. Physical iPhone/iPad divergence reported on November 29 remains unverified.
+- v0.49.1 RELEASED: runtime 02a5863, preview 3100d7e9 and production 0c878df0. All 205 static hashes matched on both and anonymous sync/Anki/sources/media-v2 returned 401. The account menu pulls without pending local edits, manual writes verify read-back, and redacted diagnostics report counts, versions and locally observed media state. Isolated browser regression covered quota recovery, two-sided scene preservation, and read-back mismatch. Physical iPhone/iPad divergence remains unverified. Simultaneous device writes still require server-side conditional commit protection.
 
 - v0.49.0 RELEASED: runtime 9b9fa4b, preview fe459a17 and production c02b9395. Both matched 205 SHA-256 resources and the existing authentication gates. Real HEIC fixture drag at 768px, 600-record quota recovery with two independently created scenes, reload, and bounded media retries passed in isolation. Local compression activates on quota failure. Refresh old same-browser tabs before use. Physical iPad/iPhone data verification is pending. HEIC runtime uses the pinned [heic-to 1.5.2 source](https://github.com/hoppergee/heic-to/tree/f37af866f9aa6212ddc84b67a279c9f2386aba4f) with its license distributed alongside the module.
 
