@@ -141,8 +141,21 @@ async function main(){
     assert.deepEqual((await read(other)).body,[]);
     assert.equal((await commit(versions(merged),phone,other)).status,409);
     assert.equal((await commit(expected,phone,null)).status,401);
+    // A website rollback leaves the guarded database readable. An emergency
+    // database rollback can remove the guard without restoring a stale snapshot.
+    // Exercise that permission change in a transaction that is always rolled back.
+    assert.equal(await sql(`
+      begin;
+      alter table public.study_store disable trigger z_lexi_guard_sync_write;
+      set local request.jwt.claims = '{"sub":"${owner}"}';
+      set local role authenticated;
+      update public.study_store set value='{"raw":"[]"}' where key='${history}' returning 'legacy-write';
+      rollback;
+    `),'legacy-write');
+    assert.deepEqual((await read(owner)).body,merged);
+    assert.equal((await call('study_store?on_conflict=user_id,key',{method:'POST',prefer:'resolution=merge-duplicates',body:legacy})).status,428);
     assert.equal((await call('study_store',{method:'POST',body:{...legacy,key:'study_kanban_fixture'}})).status,201);
-    console.log(`PASS PostgreSQL ${version}, two independent backend PIDs, one HTTP 200 and one PT409, complete retry, old-client PT428 and read compatibility, account isolation and unrelated key permissions.`);
+    console.log(`PASS PostgreSQL ${version}, two independent backend PIDs, one HTTP 200 and one PT409, complete retry, old-client PT428 and read compatibility, account isolation, unrelated key permissions, and rollback-only guard rehearsal.`);
   }finally{
     if(blocker?.exitCode===null){blocker.stdin.destroy();blocker.kill();await exit(blocker)}
     if(rest?.exitCode===null){rest.kill();await exit(rest)}

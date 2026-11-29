@@ -88,11 +88,12 @@ async function main(){
     };
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_PATH});
-    const origin='http://127.0.0.1:'+server.address().port;
+    const origin=process.env.QA_SYNC_ORIGIN||'http://127.0.0.1:'+server.address().port;
     async function device(name,id,remove){
       const context=await browser.newContext();
       await context.addInitScript(()=>localStorage.setItem('ai_vocab_tool_offline_mode','1'));
-      await context.route('https://**/*',route=>route.abort());
+      await context.route('https://**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      await context.route('**/api/**',route=>route.abort());
       await context.route('**/api/sync',async route=>{
         const reply={code:200,status(code){this.code=code;return this},json(body){this.body=body}};
         await handler({method:'POST',headers:route.request().headers(),body:route.request().postDataJSON()},reply);

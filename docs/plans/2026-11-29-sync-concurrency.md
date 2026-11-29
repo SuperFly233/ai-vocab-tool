@@ -34,4 +34,16 @@ Sources: [EDB PostgreSQL binary releases](https://www.enterprisedb.com/download-
 4. After migration, confirm PostgREST schema visibility and anonymous rejection, then promote the versioned client and confirm the formal site asset version. Keep the guard enabled if post-deploy verification fails, so stale clients cannot overwrite a newer snapshot while the client is repaired. Do not consider temporarily reverting to unchecked writes a transparent rollback.
 5. Have the physical iPad and iPhone each refresh and run the merge action. Compare the account code, counts and versions from the diagnostic files. Verify scene image transfer separately from the six-row transaction.
 
-The November 30 acceptance did not provision a hosted branch, apply production DDL, deploy the candidate or access physical-device data.
+## November 30 release-readiness check
+
+- [Pages preview](https://6bae761a.ai-vocab-tool.pages.dev) serves v0.49.2. All 205 static resources matched the local build. Anonymous sync, Anki, sources and media-v2 requests returned 401. The two-browser test passed using these deployed assets with intercepted API calls and isolated synthetic data.
+- [Pages rollback target](https://0c878df0.ai-vocab-tool.pages.dev), ID `0c878df0-d98e-4777-9529-be1d4e4e9ca2`, is a successful production deployment. The immutable target and live site served identical v0.49.1 app bytes and sync authentication behavior. No live rollback was invoked.
+- The production catalog query returned PostgreSQL `28P01` for the Supabase SQL connection. Live RLS, grants, timestamp trigger and primary key were therefore not confirmed. The organization is on the Free plan. No restorable production export was verified. Use a trusted, authorized database connection to make and verify a private logical export before applying DDL. [Supabase backup documentation](https://supabase.com/docs/guides/platform/backups)
+
+### Rollback drill
+
+1. If 0.49.2 fails after promotion, select the pinned 0.49.1 production deployment from the Cloudflare Pages Deployments actions. Keep the database guard enabled during this front-end rollback. It permits old reads and returns 428 for old writes, preserving local work while the upgraded client is repaired. [Cloudflare Pages rollback procedure](https://developers.cloudflare.com/pages/configuration/rollbacks/)
+2. Verify the URL and app version, anonymous 401, and authenticated read-only access. Re-promote the corrected guarded build before telling users to merge. Preserve rather than overwrite their local copies.
+3. An emergency database rollback can disable only the guard trigger with `ALTER TABLE public.study_store DISABLE TRIGGER z_lexi_guard_sync_write`. On reactivation use `ENABLE TRIGGER` on the same trigger. Review this separately: disabling the guard reopens unchecked legacy writes and the original overwrite risk. The local rehearsal does the disable and a synthetic old-client update inside one transaction and rolls it back. It then confirms that the prior rows and HTTP 428 remain in effect. Neither procedure restores an old data snapshot.
+
+Production migration and promotion are blocked on production metadata access and a verified backup. No hosted branch was provisioned, production DDL applied, or physical-device data accessed.
