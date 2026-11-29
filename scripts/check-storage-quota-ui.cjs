@@ -56,7 +56,15 @@ const server=require('./browser-test-server.cjs').createServer();
           cloudUser={id:'quota-fixture'};
           cloudClient={from:()=>({
             select:()=>({eq:()=>({in:async()=>({data:cloudRows})})}),
-            upsert:async rows=>{uploads++;uploaded=rows;return {data:[]}},
+            upsert:async rows=>{
+              uploads++;uploaded=rows;
+              for(const row of rows){
+                const i=cloudRows.findIndex(old=>old.key===row.key);
+                const next={...row,updated_at:'2026-11-29T00:00:00Z'};
+                if(i<0)cloudRows.push(next);else cloudRows[i]=next;
+              }
+              return {data:[]};
+            },
           })};
           markCloudDirty(CLOUD_KEYS.history);
           const before=localStorage.getItem(STORAGE_KEYS.history);
@@ -74,7 +82,7 @@ const server=require('./browser-test-server.cjs').createServer();
           await bootstrapCloudSync('merge',true);
           const merged=getHistory();
           const uploadedHistory=uploaded?.find(row=>row.key===CLOUD_KEYS.history)?.value?.raw;
-          return {failed,uploads,total:merged.length,cloudTotal:JSON.parse(uploadedHistory||'[]').length,scenes:getSettings().sceneLibrary.map(row=>row.id).sort(),compressed:localStorage.getItem(STORAGE_KEYS.history).startsWith('lexi-zlib-v1:'),
+          return {failed,uploads,total:merged.length,cloudTotal:JSON.parse(uploadedHistory||'[]').length,scenes:getSettings().sceneLibrary.map(row=>row.id).sort(),report:lastManualSync,compressed:localStorage.getItem(STORAGE_KEYS.history).startsWith('lexi-zlib-v1:'),
             intact:merged.every(item=>item.note==='preserved'&&item.result.summary.length===10000),dirty:cloudDirtyState.has(CLOUD_KEYS.history)};
         });
         assert.equal(quota.failed.uploads,0,'failed local merge cannot upload the stale snapshot');
@@ -84,10 +92,43 @@ const server=require('./browser-test-server.cjs').createServer();
         assert.equal(quota.total,600);
         assert.equal(quota.cloudTotal,600,'cloud continues to receive interoperable JSON');
         assert.deepEqual(quota.scenes,['phone-scene','tablet-scene']);
+        assert.equal(quota.report.before.history,300);
+        assert.equal(quota.report.cloudBefore.history,300);
+        assert.equal(quota.report.cloudAfter.history,600);
+        assert.equal(quota.report.state,'完成');
+        assert.equal(quota.report.phase,'云端读回');
+        await page.evaluate(()=>openSyncReport());
+        await page.getByRole('button',{name:'刷新诊断显示'}).click();
+        const diagnostic=JSON.parse(await page.locator('dialog[open] pre').textContent());
+        assert.match(diagnostic.account,/^[a-f0-9]{12}$/);
+        assert.equal(diagnostic.lastSync.owner,undefined);
+        assert.equal(diagnostic.lastSync.cloudAfter.history,600);
+        await page.keyboard.press('Escape');
         assert.ok(quota.compressed&&quota.intact&&!quota.dirty);
         await page.reload();
         await page.waitForFunction(()=>getHistory().length===600);
         assert.deepEqual(await page.evaluate(()=>getSettings().sceneLibrary.map(row=>row.id).sort()),['phone-scene','tablet-scene']);
+        const mismatch=await page.evaluate(async()=>{
+          await cloudInitPromise;
+          const version='2026-11-29T00:00:00Z';
+          const old={key:CLOUD_KEYS.history,value:{raw:'[]'},updated_at:version};
+          let reads=0,writes=0;
+          cloudUser={id:'quota-fixture'};
+          cloudClient={from:()=>({
+            select:()=>({eq:()=>({in:async()=>{reads++;return {data:[old]}}})}),
+            upsert:async()=>{writes++;return {data:[]}},
+          })};
+          // The account menu must pull even with no in-memory dirty keys after refresh.
+          const idle=!cloudDirtyState.size();
+          document.querySelector('.account-menu-row[onclick*="bootstrapCloudSync"]').click();
+          while(cloudSyncBusy)await new Promise(resolve=>setTimeout(resolve,10));
+          return {idle,reads,writes,report:lastManualSync,local:getHistory().length};
+        });
+        assert.ok(mismatch.idle);
+        assert.equal(mismatch.reads,2);
+        assert.equal(mismatch.writes,1);
+        assert.equal(mismatch.report.reason,'READBACK_MISMATCH');
+        assert.equal(mismatch.local,600);
         console.log('PASS quota recovery: 600 local and remote entries saved losslessly, uploaded once, and readable after reload');
       }
       fs.mkdirSync(path.join(__dirname,'../tmp/quota-qa'),{recursive:true});

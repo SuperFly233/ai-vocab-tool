@@ -71,9 +71,12 @@ let cloudBusy=false;
 let cloudSyncBusy=false;
 let cloudBootstrapped=false;
 let cloudSyncQueued=false;
+let queuedManualMergeOwner=null;
 let cloudAutoTimer=null;
 let cloudRemoteVersions=null;
 let cloudLocalMergePending=false;
+let lastManualSync=null;
+let lastCloudStatus=null;
 let passwordRecoveryMode=false;
 const cloudDirtyState=SyncState.createDirtyState();
 let cloudSyncDebounceTimer=null;
@@ -188,12 +191,13 @@ const ABOUT_RELEASE_LIMIT=3;
 const HISTORY_NORMALIZED=Symbol('historyNormalized');
 const APP_INFO={
   name:'Lexi酱',
-  version:'0.49.0',
-  releaseDate:'2026-11-08',
+  version:'0.49.1',
+  releaseDate:'2026-11-29',
   site:'https://ai-vocab-tool.pages.dev',
   repo:'https://github.com/SuperFly233/ai-vocab-tool',
 };
 const CHANGELOG=[
+  {version:'0.49.1',date:'2026-11-29',title:'立即同步与同步诊断',items:['三处立即同步使用同一双向合并流程，包括没有本机待上传内容时。','账号页可核对云端读回、本机落盘和场景素材状态，导出诊断不包含学习内容或凭据。']},
   {version:'0.49.0',date:'2026-11-25',title:'苹果图片导入与同步恢复',items:['支持拖入和选取 HEIC、HEIF 与 AVIF，设备上转换后可预览和识别。','本地空间不足时尝试无损压缩历史与设置，云同步先合并两端记录。批量收集的场景图片进入上传队列。']},
   {version:'0.48.1',date:'2026-11-23',title:'手机同步失败后可恢复',items:['本地存储不足时保留原历史，暂停旧数据的后台上传，并可导出本轮合并历史。','保存失败后可以重新同步。历史写入失败但模型设置仍能存下时，先保留模型设置。']},
   {version:'0.48.0',date:'2026-11-22',title:'黑与白本机连接',items:['可选用 Windows 本机连接请求黑与白模型，用于查词、追问、模型列表和截图识别。公益站令牌由本机进程使用，Lexi 配置填写临时连接码。','本机连接失败时显示启动进程及浏览器授权提示。']},
@@ -1472,7 +1476,7 @@ function renderAuthGate(){
   if(els.accountPageSummary){
     els.accountPageSummary.textContent=cloudUser?'历史记录、收藏夹和偏好设置会在你的设备间同步。':offlineMode()?'当前数据只保存在这台设备的浏览器中。':'登录后可在不同设备同步历史记录、设置和接口配置。';
   }
-  if(!cloudBusy&&els.accountSyncStatus){
+  if(!cloudBusy&&els.accountSyncStatus&&lastCloudStatus?.owner!==cloudUser?.id){
     els.accountSyncStatus.textContent=cloudUser?'云端连接已就绪':offlineMode()?'仅保存在当前设备':'登录后启用云端同步';
     els.accountSyncStatus.className=`sync-status ${cloudUser?'good':'info'}`;
   }
@@ -2138,6 +2142,7 @@ function cloudReady(){
   return true;
 }
 function setCloudStatus(message,type='info',busy=false){
+  lastCloudStatus={owner:cloudUser?.id,type,message};
   globalThis.NetworkUI?.cloudStatus(message,type);
   cloudBusy=Boolean(busy);
   document.body.classList.toggle('cloud-syncing',cloudBusy);
@@ -2684,18 +2689,97 @@ async function askSyncConflict(local,remote){
     layer.onclick=event=>{if(event.target===layer)close('remote')};
   });
 }
+function syncReportCounts(items){
+  const history=safeHistoryFromRaw(items[CLOUD_KEYS.history]);
+  const settings=safeObjectFromRaw(items[CLOUD_KEYS.settings]);
+  const library=Array.isArray(settings.sceneLibrary)?settings.sceneLibrary:[];
+  const scenes=new Set([...library,...history.flatMap(row=>row.scenes||[])].map(scene=>scene?.groupId||scene?.id).filter(Boolean));
+  const newest=rows=>{
+    const time=rows.reduce((value,row)=>Math.max(value,Date.parse(row?.createdAt)||0),0);
+    return time?new Date(time).toISOString():null;
+  };
+  return {
+    history:history.length,
+    scenes:scenes.size,
+    latestHistory:newest(history),
+    latestScene:newest([...library,...history.flatMap(row=>row.scenes||[])]),
+  };
+}
+function syncReportVersions(rows){
+  const versions=SyncState.versionMap(rows);
+  return {history:versions[CLOUD_KEYS.history]||null,scenesAndSettings:versions[CLOUD_KEYS.settings]||null};
+}
+async function syncReportMedia(groups,owner){
+  const refs=new Map(groups.flatMap(group=>SceneData.mediaReferences(group.scene)).map(ref=>[ref.id,ref]));
+  const counts={total:refs.size,localAndUploaded:0,localPending:0,remoteUnknown:0,failedScenes:groups.filter(group=>SceneUI.syncError(group.scene.id)).length};
+  for(const id of refs.keys()){
+    if(cloudUser?.id!==owner)return '账号已变化';
+    const file=await SceneData.getFile(id);
+    if(!file?.blob)counts.remoteUnknown++;
+    else if(file.uploadedFor?.includes(owner))counts.localAndUploaded++;
+    else counts.localPending++;
+  }
+  return counts;
+}
+async function openSyncReport(){
+  if(!cloudReady())return;
+  const owner=cloudUser.id;
+  const dialog=AnkiBridge.dialog('同步诊断');
+  const body=dialog.querySelector('.scene-dialog-body');
+  const heading=document.createElement('p');
+  const output=document.createElement('pre');
+  output.style.whiteSpace='pre-wrap';
+  output.style.overflowWrap='anywhere';
+  const refresh=document.createElement('button');
+  refresh.type='button';refresh.className='plain-btn';refresh.textContent='刷新诊断显示';
+  const download=document.createElement('button');
+  download.type='button';download.className='plain-btn';download.textContent='导出诊断';
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('lexi-sync-report:'+owner));
+  if(!dialog.open||cloudUser?.id!==owner){dialog.close();return}
+  const account=[...new Uint8Array(digest).slice(0,6)].map(n=>n.toString(16).padStart(2,'0')).join('');
+  heading.textContent='分别在两台设备点「立即同步」后查看。账号校验码应一致。';
+  const readReport=()=>{
+    if(cloudUser?.id!==owner){dialog.close();return null}
+    const current=lastManualSync?.owner===owner?lastManualSync:null;
+    const fields=current?Object.fromEntries(Object.entries(current).filter(([key])=>key!=='owner')):null;
+    const value={version:APP_INFO.version,site:location.origin,account,lastSync:fields};
+    output.textContent=JSON.stringify(value,null,2);
+    return value;
+  };
+  refresh.onclick=readReport;
+  download.onclick=()=>{const value=readReport();if(value)downloadText('lexi-sync-report.json',JSON.stringify(value,null,2))};
+  body.replaceChildren(heading,refresh,download,output);
+  readReport();
+}
 async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
   if(!cloudReady())return;
-  if(cloudSyncBusy){if(!probe)cloudSyncQueued=true;return}
+  if(cloudSyncBusy){
+    if(manual&&mode!=='cloud'){
+      queuedManualMergeOwner=cloudUser.id;
+      notify('当前同步结束后会再次合并并生成诊断。','info','同步排队',false);
+    }else if(!probe&&mode!=='cloud')cloudSyncQueued=true;
+    else if(mode==='cloud')notify('当前同步正在运行，请完成后再决定是否恢复。','info','同步进行中',false);
+    return;
+  }
   cloudBootstrapped=true;
   setCloudBusy(true,manual);
   if(manual)setCloudStatus('正在读取云端数据...','info',true);
   let recoveryHistory;
   let recoverySettings;
   const owner=cloudUser.id;
+  const report=manual?{owner,checkedAt:new Date().toISOString(),phase:'本机读取',state:'进行中'}:null;
+  if(report)lastManualSync=report;
+  const step=phase=>{if(report)report.phase=phase};
   try{
     StorageState.verifyReadable(localStorage);
-    await globalThis.DiagnosticStore?.flush();
+    if(report){
+      report.before=syncReportCounts(rawSyncableItems());
+      report.localDecodedCharacters={
+        history:readStorageValue(STORAGE_KEYS.history,'').length,
+        settings:readStorageValue(STORAGE_KEYS.settings,'').length,
+      };
+    }
+    await globalThis.DiagnosticStore?.flush().catch(()=>{if(report)report.logWriteFailed=true});
     if(probe&&cloudRemoteVersions!==null&&!cloudDirtyState.size()){
       try{
         const versions=SyncState.versionMap(await fetchCloudVersions());
@@ -2709,10 +2793,15 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
         cloudRemoteVersions=null;
       }
     }
+    step('云端读取');
     const data=await fetchCloudRows();
     if(cloudUser?.id!==owner)return;
     rememberCloudVersions(data);
     const remote=cloudRawMap(data);
+    if(report){
+      report.cloudBefore=syncReportCounts(remote);
+      report.versionsBefore=syncReportVersions(data);
+    }
     if(mode==='cloud'){
       replaceLocalWithItems(remote);
       cloudLocalMergePending=false;
@@ -2742,16 +2831,35 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
       startCloudAutoSync();
       return;
     }
+    step('合并');
     const merged=Object.keys(remote).length?mergeSyncItems(local,remote):local;
     recoveryHistory=merged[CLOUD_KEYS.history];
     if(merged[CLOUD_KEYS.settings]!==local[CLOUD_KEYS.settings])recoverySettings=merged[CLOUD_KEYS.settings];
+    step('本机写入');
     if(!mapsEqual(local,merged))replaceLocalWithItems(merged);
     cloudLocalMergePending=false;
-    await globalThis.DiagnosticStore?.flush();
+    if(report)report.after=syncReportCounts(rawSyncableItems());
+    await globalThis.DiagnosticStore?.flush().catch(()=>{if(report)report.logWriteFailed=true});
+    if(cloudUser?.id!==owner)return;
     if(!Object.keys(remote).length||!mapsEqual(remote,merged)){
       const changed=Object.fromEntries(Object.entries(merged).filter(([key,value])=>value!==remote[key]));
-      const result=await replaceCloudWithItems(changed,dirtySnapshot);
+      step('云端写入');
+      const result=await replaceCloudWithItems(changed,report?{}:dirtySnapshot);
       if(result.error)throw result.error;
+      if(report&&cloudUser?.id===owner){
+        step('云端读回');
+        const confirmed=await fetchCloudRows();
+        if(cloudUser?.id!==owner)return;
+        const verified=cloudRawMap(confirmed);
+        report.cloudAfter=syncReportCounts(verified);
+        report.versionsAfter=syncReportVersions(confirmed);
+        if(Object.entries(changed).some(([key,value])=>verified[key]!==value)){
+          const conflict=Error('云端读回与本轮写入不同，请再次合并。');
+          conflict.code='READBACK_MISMATCH';
+          throw conflict;
+        }
+        clearCloudDirty(dirtySnapshot);
+      }
     }else{
       clearCloudDirty(dirtySnapshot);
     }
@@ -2759,6 +2867,12 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
     if(manual)notify('已自动同步本机和云端数据。','good','同步完成');
     startCloudAutoSync();
   }catch(error){
+    if(cloudUser?.id!==owner)return;
+    if(report){
+      report.state='失败';
+      report.reason=error?.storageCommit?(StorageState.isQuotaError(error)?'浏览器配额不足':'本地写入失败'):isCloudNetworkError(error)?'网络错误':String(error?.code||error?.status||'').replace(/[^\w-]/g,'').slice(0,32)||'服务或数据错误';
+      if(Object.values(STORAGE_KEYS).includes(error?.storageCommit?.failedKey))report.failedStorageKey=error.storageCommit.failedKey;
+    }
     cloudRemoteVersions=null;
     if(error?.storageCommit)cloudLocalMergePending=true;
     let message=cloudErrorMessage(error,'同步');
@@ -2778,27 +2892,46 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
     }:null;
     notify(message,'bad','同步失败',!error?.storageCommit,recovery);
   }finally{
+    if(report&&report.state==='进行中'){
+      report.state=cloudUser?.id===owner?'完成':'账号已变化';
+      report.after??=report.before;
+      report.cloudAfter??=report.cloudBefore;
+      report.versionsAfter??=report.versionsBefore;
+    }
     setCloudBusy(false,false);
     if(lookupRecoveryPending)hydrateLookupTasks();
     flushQueuedCloudSync();
-    if(manual&&cloudUser?.id===owner)SceneUI.syncPending(SceneUI.sceneGroups().map(group=>group.scene.groupId),{retry:true});
+    if(manual&&cloudUser?.id===owner){
+      const groups=SceneUI.sceneGroups();
+      if(report)report.media='正在检查';
+      const runMedia=async()=>{
+        await SceneUI.syncPending(groups.map(group=>group.scene.groupId),{retry:true});
+        if(report&&cloudUser?.id===owner)report.media=await syncReportMedia(groups,owner);
+      };
+      runMedia().catch(()=>{if(report)report.media='无法读取本机素材状态'});
+    }
   }
 }
 async function uploadItemsToCloud(items,dirtySnapshot={}){
-  const rows=Object.entries(items).map(([key,raw])=>({user_id:cloudUser.id,key,value:{raw}}));
+  const owner=cloudUser?.id;
+  if(!owner)return {error:Error('账号已切换，请重新同步。'),count:0};
+  const rows=Object.entries(items).map(([key,raw])=>({user_id:owner,key,value:{raw}}));
   if(!rows.length)return {count:0};
   try{
     const request=cloudClient.from('study_store').upsert(rows,{onConflict:'user_id,key'});
     const response=typeof request.select==='function'?await request.select('key,updated_at'):await request;
     const {data,error}=response||{};
+    if(cloudUser?.id!==owner)return {error:Error('账号已切换，请重新同步。'),count:0};
     if(error)throw error;
     rememberCloudVersions(data||[],{merge:true});
     clearCloudDirty(dirtySnapshot);
     return {count:rows.length};
   }catch(error){
+    if(cloudUser?.id!==owner)return {error:Error('账号已切换，请重新同步。'),count:0};
     if(!isCloudNetworkError(error))return {error,count:rows.length};
     try{
       const data=await syncViaServer('upsert',{rows});
+      if(cloudUser?.id!==owner)return {error:Error('账号已切换，请重新同步。'),count:0};
       rememberCloudVersions(data.rows||[],{merge:true});
       clearCloudDirty(dirtySnapshot);
       return {count:data.count||rows.length,proxied:true};
@@ -2849,7 +2982,15 @@ async function syncAllToCloud(silent=false,{force=false}={}){
   }
 }
 function flushQueuedCloudSync(){
-  if(!cloudSyncQueued||cloudSyncBusy)return;
+  if(cloudSyncBusy)return;
+  const owner=queuedManualMergeOwner;
+  queuedManualMergeOwner=null;
+  if(owner&&owner===cloudUser?.id){
+    cloudSyncQueued=false;
+    bootstrapCloudSync('merge',true);
+    return;
+  }
+  if(!cloudSyncQueued)return;
   cloudSyncQueued=false;
   syncAllToCloud(true);
 }
@@ -2863,6 +3004,7 @@ function stopCloudAutoSync(){
   cloudAutoTimer=null;
   cloudRemoteVersions=null;
   cloudLocalMergePending=false;
+  queuedManualMergeOwner=null;
   clearTimeout(cloudSyncDebounceTimer);
   cloudSyncDebounceTimer=null;
 }
