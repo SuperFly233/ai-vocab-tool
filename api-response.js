@@ -10,8 +10,8 @@
  function sync(value,action,payload={}){
   const validRows=Array.isArray(value.rows)&&value.rows.every(row=>row&&typeof row.key==='string'&&typeof row.updated_at==='string'&&Number.isFinite(Date.parse(row.updated_at)));
   if(action==='select'){if(!validRows)throw new ApiResponseError('同步');return value}
-  if(action==='upsert'){
-   if(!validRows)throw new ApiResponseError('同步');const expected=payload.rows||[],received=new Set(value.rows.map(row=>row.key));if(!Number.isSafeInteger(value.count)||value.count!==expected.length||received.size!==expected.length||value.rows.length!==expected.length||expected.some(row=>!received.has(row.key)))throw new ApiResponseError('同步');return value;
+  if(action==='upsert'||action==='commit'){
+   if(!validRows)throw new ApiResponseError('同步');const expected=action==='commit'?Object.keys(payload.changes||{}):(payload.rows||[]).map(row=>row.key),received=new Set(value.rows.map(row=>row.key));if(!Number.isSafeInteger(value.count)||value.count!==expected.length||received.size!==expected.length||value.rows.length!==expected.length||expected.some(key=>!received.has(key)))throw new ApiResponseError('同步');return value;
   }
   throw new ApiResponseError('同步');
  }

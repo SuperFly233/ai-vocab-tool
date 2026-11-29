@@ -79,6 +79,24 @@ export default async function handler(request, response) {
       return;
     }
 
+    if (payload.action === 'commit') {
+      const {expected,changes}=payload;
+      const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
+      if(!object(expected)||Object.keys(expected).length!==CLOUD_KEYS.size||
+          [...CLOUD_KEYS].some(key=>!Object.hasOwn(expected,key)||
+            (expected[key]!==null&&(typeof expected[key]!=='string'||!Number.isFinite(Date.parse(expected[key])))))||
+          !object(changes)||Object.entries(changes).some(([key,value])=>!CLOUD_KEYS.has(key)||typeof value!=='string')){
+        json(response,400,{error:'Invalid sync versions or changes'});
+        return;
+      }
+      const rows=await supabaseFetch('/rest/v1/rpc/lexi_sync_write',token,{
+        method:'POST',
+        body:JSON.stringify({expected,changes}),
+      });
+      json(response,200,{count:rows.length,rows});
+      return;
+    }
+
     if (payload.action === 'upsert') {
       const rows = Array.isArray(payload.rows) ? payload.rows : [];
       const safeRows = rows
@@ -105,7 +123,7 @@ export default async function handler(request, response) {
   } catch (error) {
     json(response, error.status || 500, {
       error: error.message || 'Unexpected sync error',
-      details: error.details || null,
+      ...(error.details?.code?{code:error.details.code}:{}),
     });
   }
 }

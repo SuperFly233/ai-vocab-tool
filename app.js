@@ -2162,6 +2162,8 @@ function setCloudBusy(busy,visible=false){
 function cloudErrorMessage(error,action='同步'){
   const message=String(error?.message||error?.details||error||'未知错误');
   const code=String(error?.code||'');
+  if(code==='PT409')return '云端仍在变化，本机内容已保留。请稍后再点立即同步。';
+  if(code==='PT428'||code==='PGRST202')return '同步服务与页面版本不一致，本机内容已保留。请更新页面后重试。';
   if(code==='INVALID_API_RESPONSE')return `${action}未完成：服务返回异常，本机数据与待同步标记已保留，请稍后重试。`;
   if(error?.storageCommit)return storageFailureMessage(error,'同步数据')+' 云端同步尚未完成。';
   if(StorageState.isQuotaError(error))return `${action}未完成：存储额度不足。请先导出备份；需要检查是浏览器存储还是服务端额度，不要直接清除站点数据。`;
@@ -2204,8 +2206,9 @@ function localCloudAccessToken(){
   }catch{}
   return '';
 }
-async function syncViaServer(action,payload={}){
+async function syncViaServer(action,payload={},owner=cloudUser?.id){
   const token=await cloudAccessToken();
+  if(!owner||cloudUser?.id!==owner)throw Error('账号已切换，请重新同步。');
   const response=await fetch('/api/sync',{
     method:'POST',
     headers:{
@@ -2215,7 +2218,7 @@ async function syncViaServer(action,payload={}){
     body:JSON.stringify({action,...payload}),
   });
   const data=await ApiResponse.read(response,'同步');
-  if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);
+  if(!response.ok)throw Object.assign(new Error(data.error||`HTTP ${response.status}`),{status:response.status,code:data.code});
   return ApiResponse.sync(data,action,payload);
 }
 async function fetchCloudRows(keys=Object.values(CLOUD_KEYS)){
@@ -2793,79 +2796,86 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
         cloudRemoteVersions=null;
       }
     }
-    step('云端读取');
-    const data=await fetchCloudRows();
-    if(cloudUser?.id!==owner)return;
-    rememberCloudVersions(data);
-    const remote=cloudRawMap(data);
-    if(report){
-      report.cloudBefore=syncReportCounts(remote);
-      report.versionsBefore=syncReportVersions(data);
-    }
-    if(mode==='cloud'){
-      replaceLocalWithItems(remote);
+    for(let attempt=0;attempt<3;attempt++){
+      step('云端读取');
+      const data=await fetchCloudRows();
+      if(cloudUser?.id!==owner)return;
+      rememberCloudVersions(data);
+      const remote=cloudRawMap(data);
+      if(report){
+        report.cloudBefore??=syncReportCounts(remote);
+        report.versionsBefore??=syncReportVersions(data);
+      }
+      if(mode==='cloud'){
+        replaceLocalWithItems(remote);
+        cloudLocalMergePending=false;
+        await globalThis.DiagnosticStore?.flush();
+        clearCloudDirty(Object.keys(remote),{force:true});
+        setCloudStatus('已读取云端最新数据。','good');
+        if(manual)notify('已读取云端最新数据。','good','云端同步');
+        startCloudAutoSync();
+        return;
+      }
+      const dirtySnapshot=cloudDirtyState.snapshot();
+      const rawLocal=rawSyncableItems();
+      if(Object.keys(remote).length&&mapsEqual(rawLocal,remote)){
+        cloudLocalMergePending=false;
+        clearCloudDirty(dirtySnapshot);
+        setCloudStatus('云端数据已是最新。','good');
+        if(manual)notify('本机和云端数据已经一致。','good','无需同步');
+        startCloudAutoSync();
+        return;
+      }
+      const local=syncableItems();
+      if(Object.keys(remote).length&&mapsEqual(local,remote)){
+        cloudLocalMergePending=false;
+        clearCloudDirty(dirtySnapshot);
+        setCloudStatus('云端数据已是最新。','good');
+        if(manual)notify('本机和云端数据已经一致。','good','无需同步');
+        startCloudAutoSync();
+        return;
+      }
+      step('合并');
+      const merged=Object.keys(remote).length?mergeSyncItems(local,remote):local;
+      recoveryHistory=merged[CLOUD_KEYS.history];
+      if(merged[CLOUD_KEYS.settings]!==local[CLOUD_KEYS.settings])recoverySettings=merged[CLOUD_KEYS.settings];
+      step('本机写入');
+      if(!mapsEqual(local,merged))replaceLocalWithItems(merged);
       cloudLocalMergePending=false;
-      await globalThis.DiagnosticStore?.flush();
-      clearCloudDirty(Object.keys(remote),{force:true});
-      setCloudStatus('已读取云端最新数据。','good');
-      if(manual)notify('已读取云端最新数据。','good','云端同步');
-      startCloudAutoSync();
-      return;
-    }
-    const dirtySnapshot=cloudDirtyState.snapshot();
-    const rawLocal=rawSyncableItems();
-    if(Object.keys(remote).length&&mapsEqual(rawLocal,remote)){
-      cloudLocalMergePending=false;
-      clearCloudDirty(dirtySnapshot);
-      setCloudStatus('云端数据已是最新。','good');
-      if(manual)notify('本机和云端数据已经一致。','good','无需同步');
-      startCloudAutoSync();
-      return;
-    }
-    const local=syncableItems();
-    if(Object.keys(remote).length&&mapsEqual(local,remote)){
-      cloudLocalMergePending=false;
-      clearCloudDirty(dirtySnapshot);
-      setCloudStatus('云端数据已是最新。','good');
-      if(manual)notify('本机和云端数据已经一致。','good','无需同步');
-      startCloudAutoSync();
-      return;
-    }
-    step('合并');
-    const merged=Object.keys(remote).length?mergeSyncItems(local,remote):local;
-    recoveryHistory=merged[CLOUD_KEYS.history];
-    if(merged[CLOUD_KEYS.settings]!==local[CLOUD_KEYS.settings])recoverySettings=merged[CLOUD_KEYS.settings];
-    step('本机写入');
-    if(!mapsEqual(local,merged))replaceLocalWithItems(merged);
-    cloudLocalMergePending=false;
-    if(report)report.after=syncReportCounts(rawSyncableItems());
-    await globalThis.DiagnosticStore?.flush().catch(()=>{if(report)report.logWriteFailed=true});
-    if(cloudUser?.id!==owner)return;
-    if(!Object.keys(remote).length||!mapsEqual(remote,merged)){
-      const changed=Object.fromEntries(Object.entries(merged).filter(([key,value])=>value!==remote[key]));
-      step('云端写入');
-      const result=await replaceCloudWithItems(changed,report?{}:dirtySnapshot);
-      if(result.error)throw result.error;
-      if(report&&cloudUser?.id===owner){
-        step('云端读回');
-        const confirmed=await fetchCloudRows();
-        if(cloudUser?.id!==owner)return;
-        const verified=cloudRawMap(confirmed);
-        report.cloudAfter=syncReportCounts(verified);
-        report.versionsAfter=syncReportVersions(confirmed);
-        if(Object.entries(changed).some(([key,value])=>verified[key]!==value)){
-          const conflict=Error('云端读回与本轮写入不同，请再次合并。');
-          conflict.code='READBACK_MISMATCH';
-          throw conflict;
+      if(report)report.after=syncReportCounts(rawSyncableItems());
+      await globalThis.DiagnosticStore?.flush().catch(()=>{if(report)report.logWriteFailed=true});
+      if(cloudUser?.id!==owner)return;
+      if(!Object.keys(remote).length||!mapsEqual(remote,merged)){
+        const changed=Object.fromEntries(Object.entries(merged).filter(([key,value])=>value!==remote[key]));
+        step('云端写入');
+        const result=await uploadItemsToCloud(changed,report?{}:dirtySnapshot,data);
+        if(result.error?.code==='PT409'&&attempt<2){
+          if(report)report.conflicts=(report.conflicts||0)+1;
+          continue;
         }
+        if(result.error)throw result.error;
+        if(report&&cloudUser?.id===owner){
+          step('云端读回');
+          const confirmed=await fetchCloudRows();
+          if(cloudUser?.id!==owner)return;
+          const verified=cloudRawMap(confirmed);
+          report.cloudAfter=syncReportCounts(verified);
+          report.versionsAfter=syncReportVersions(confirmed);
+          if(Object.entries(changed).some(([key,value])=>verified[key]!==value)){
+            const conflict=Error('云端读回与本轮写入不同，请再次合并。');
+            conflict.code='READBACK_MISMATCH';
+            throw conflict;
+          }
+          clearCloudDirty(dirtySnapshot);
+        }
+      }else{
         clearCloudDirty(dirtySnapshot);
       }
-    }else{
-      clearCloudDirty(dirtySnapshot);
+      setCloudStatus('已自动同步本机和云端数据。','good');
+      if(manual)notify('已自动同步本机和云端数据。','good','同步完成');
+      startCloudAutoSync();
+      return;
     }
-    setCloudStatus('已自动同步本机和云端数据。','good');
-    if(manual)notify('已自动同步本机和云端数据。','good','同步完成');
-    startCloudAutoSync();
   }catch(error){
     if(cloudUser?.id!==owner)return;
     if(report){
@@ -2912,36 +2922,32 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
     }
   }
 }
-async function uploadItemsToCloud(items,dirtySnapshot={}){
+async function uploadItemsToCloud(items,dirtySnapshot,baseline){
   const owner=cloudUser?.id;
   if(!owner)return {error:Error('账号已切换，请重新同步。'),count:0};
-  const rows=Object.entries(items).map(([key,raw])=>({user_id:owner,key,value:{raw}}));
-  if(!rows.length)return {count:0};
+  const count=Object.keys(items).length;
+  if(!count)return {count:0};
   try{
-    const request=cloudClient.from('study_store').upsert(rows,{onConflict:'user_id,key'});
-    const response=typeof request.select==='function'?await request.select('key,updated_at'):await request;
-    const {data,error}=response||{};
-    if(cloudUser?.id!==owner)return {error:Error('账号已切换，请重新同步。'),count:0};
-    if(error)throw error;
-    rememberCloudVersions(data||[],{merge:true});
-    clearCloudDirty(dirtySnapshot);
-    return {count:rows.length};
-  }catch(error){
-    if(cloudUser?.id!==owner)return {error:Error('账号已切换，请重新同步。'),count:0};
-    if(!isCloudNetworkError(error))return {error,count:rows.length};
+    const versions=SyncState.versionMap(baseline);
+    if(baseline.some(row=>!Number.isFinite(Date.parse(versions[row.key]))))throw new ApiResponse.ApiResponseError('同步');
+    const expected=Object.fromEntries(Object.values(CLOUD_KEYS).map(key=>[key,versions[key]??null]));
+    const payload={expected,changes:items};
+    let confirmed;
     try{
-      const data=await syncViaServer('upsert',{rows});
-      if(cloudUser?.id!==owner)return {error:Error('账号已切换，请重新同步。'),count:0};
-      rememberCloudVersions(data.rows||[],{merge:true});
-      clearCloudDirty(dirtySnapshot);
-      return {count:data.count||rows.length,proxied:true};
-    }catch(proxyError){
-      return {error:proxyError,count:rows.length};
+      const {data,error}=await cloudClient.rpc('lexi_sync_write',payload);
+      if(error)throw error;
+      confirmed=ApiResponse.sync({rows:data,count:data?.length},'commit',payload);
+    }catch(error){
+      if(!isCloudNetworkError(error)||cloudUser?.id!==owner)throw error;
+      confirmed=await syncViaServer('commit',payload,owner);
     }
+    if(cloudUser?.id!==owner)throw Error('账号已切换，请重新同步。');
+    rememberCloudVersions(confirmed.rows,{merge:true});
+    clearCloudDirty(dirtySnapshot);
+    return {count};
+  }catch(error){
+    return {error,count};
   }
-}
-async function replaceCloudWithItems(items,dirtySnapshot={}){
-  return uploadItemsToCloud(items,dirtySnapshot);
 }
 function scheduleCloudSync(delay=180){
   clearTimeout(cloudSyncDebounceTimer);
@@ -2966,9 +2972,12 @@ async function syncAllToCloud(silent=false,{force=false}={}){
   const dirtySnapshot=cloudDirtyState.snapshot(keys);
   setCloudBusy(true,!silent);
   setCloudStatus('正在保存到云端...','info',!silent);
+  const owner=cloudUser.id;
   try{
     await globalThis.DiagnosticStore?.flush();
-    const result=await uploadItemsToCloud(syncableItems(keys),dirtySnapshot);
+    const baseline=await fetchCloudVersions(keys);
+    if(cloudUser?.id!==owner)return;
+    const result=await uploadItemsToCloud(syncableItems(keys),dirtySnapshot,baseline);
     if(result.error)throw result.error;
     setCloudStatus(`已同步 ${result.count} 项到云端。`,'good');
     if(!silent)notify('已同步到云端。','good','同步完成');
@@ -3014,9 +3023,13 @@ async function uploadCloud(){
   if(cloudSyncBusy){cloudSyncQueued=true;return notify('已有同步任务在进行，稍后会自动保存。','info','同步排队')}
   setCloudBusy(true,true);
   setCloudStatus('正在上传本机数据...','info',true);
+  const owner=cloudUser.id;
   try{
     const keys=Object.values(CLOUD_KEYS);
-    const result=await replaceCloudWithItems(syncableItems(keys),cloudDirtyState.snapshot(keys));
+    StorageState.verifyReadable(localStorage);
+    const baseline=await fetchCloudVersions(keys);
+    if(cloudUser?.id!==owner)return;
+    const result=await uploadItemsToCloud(syncableItems(keys),cloudDirtyState.snapshot(keys),baseline);
     if(result.error)throw result.error;
     setCloudStatus(`已上传 ${result.count} 项本机数据。`,'good');
     notify('本机数据已覆盖云端。','good','上传完成');

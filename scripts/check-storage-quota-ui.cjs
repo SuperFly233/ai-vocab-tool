@@ -56,16 +56,19 @@ const server=require('./browser-test-server.cjs').createServer();
           cloudUser={id:'quota-fixture'};
           cloudClient={from:()=>({
             select:()=>({eq:()=>({in:async()=>({data:cloudRows})})}),
-            upsert:async rows=>{
+          }),rpc:async(_name,{changes})=>{
+              const rows=Object.entries(changes).map(([key,raw])=>({key,value:{raw}}));
               uploads++;uploaded=rows;
+              const receipt=[];
               for(const row of rows){
                 const i=cloudRows.findIndex(old=>old.key===row.key);
                 const next={...row,updated_at:'2026-11-29T00:00:00Z'};
                 if(i<0)cloudRows.push(next);else cloudRows[i]=next;
+                receipt.push({key:row.key,updated_at:next.updated_at});
               }
-              return {data:[]};
+              return {data:receipt};
             },
-          })};
+          };
           markCloudDirty(CLOUD_KEYS.history);
           const before=localStorage.getItem(STORAGE_KEYS.history);
           const codec=window.fflate;
@@ -116,8 +119,7 @@ const server=require('./browser-test-server.cjs').createServer();
           cloudUser={id:'quota-fixture'};
           cloudClient={from:()=>({
             select:()=>({eq:()=>({in:async()=>{reads++;return {data:[old]}}})}),
-            upsert:async()=>{writes++;return {data:[]}},
-          })};
+          }),rpc:async(_name,{changes})=>{writes++;return {data:Object.keys(changes).map(key=>({key,updated_at:version}))}}};
           // The account menu must pull even with no in-memory dirty keys after refresh.
           const idle=!cloudDirtyState.size();
           document.querySelector('.account-menu-row[onclick*="bootstrapCloudSync"]').click();
