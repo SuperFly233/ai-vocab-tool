@@ -2,7 +2,7 @@
 
 Last updated: 2026-11-30
 
-- v0.49.2 candidate: atomic sync checked against simultaneous independent PostgreSQL 17.12 sessions and PostgREST 16.6. Production migration is not active. See the November 29 concurrency plan for release dependencies.
+- v0.49.2 released: runtime `cc77c1c`, Cloudflare production `df65fb5a` (preview `6bae761a`). Concurrent writes tested against independent PostgreSQL 17.12 sessions and PostgREST 16.6. Production snapshot recovery was verified and the write guard is active. All 205 static resource hashes and anonymous API protection passed; the existing model gateway returned an authenticated model list. Physical iPhone and iPad sync remains to be verified. See the November 29 concurrency plan for evidence and rollback.
 
 - v0.49.1 RELEASED: runtime 02a5863, preview 3100d7e9 and production 0c878df0. All 205 static hashes matched on both and anonymous sync/Anki/sources/media-v2 returned 401. The account menu pulls without pending local edits, manual writes verify read-back, and redacted diagnostics report counts, versions and locally observed media state. Isolated browser regression covered quota recovery, two-sided scene preservation, and read-back mismatch. Physical iPhone/iPad divergence remains unverified. Simultaneous device writes still require server-side conditional commit protection.
 

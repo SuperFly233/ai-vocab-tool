@@ -46,7 +46,7 @@ Sources: [EDB PostgreSQL binary releases](https://www.enterprisedb.com/download-
 2. Verify the URL and app version, anonymous 401, and authenticated read-only access. Re-promote the corrected guarded build before telling users to merge. Preserve rather than overwrite their local copies.
 3. An emergency database rollback can disable only the guard trigger with `ALTER TABLE public.study_store DISABLE TRIGGER z_lexi_guard_sync_write`. On reactivation use `ENABLE TRIGGER` on the same trigger. Review this separately: disabling the guard reopens unchecked legacy writes and the original overwrite risk. The local rehearsal does the disable and a synthetic old-client update inside one transaction and rolls it back. It then confirms that the prior rows and HTTP 428 remain in effect. Neither procedure restores an old data snapshot.
 
-Production migration and promotion are blocked on production metadata access and a verified backup. No hosted branch was provisioned, production DDL applied, or physical-device data accessed.
+At this checkpoint, production migration and promotion were blocked on production metadata access and a verified backup. The subsequent handoff and release are recorded below.
 
 ## Frozen release handoff
 
@@ -75,3 +75,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Production release verification failed.' }
 ```
 
 Record the immutable production URL and confirm its version label. The verifier checks 205 byte-identical static resources, anonymous 401 on sync, Anki, sources and media-v2, and 405 on legacy media. These checks do not substitute for the two physical devices' authenticated sync diagnostics.
+
+## Production release, 2026-11-30
+
+- The database operator verified private snapshot recovery for the six current sync rows and confirmed the guarded RPC, authenticated-only execution, and enabled write trigger. The production PostgREST check rejected anonymous RPC access with HTTP 401 / SQLSTATE 42501.
+- Frozen runtime `cc77c1c` promoted to [Cloudflare Pages production](https://df65fb5a.ai-vocab-tool.pages.dev). The verifier confirmed v0.49.2 and byte-identical SHA-256 for all 205 public resources on the [canonical site](https://ai-vocab-tool.pages.dev). Anonymous sync, Anki, sources and media-v2 requests returned 401; the legacy media route returned 405 as expected.
+- The model gateway returned 401 anonymously, 204 for the Chatbox preflight with the matching allowed origin, and 200 for the existing pairing's model list, which included `claude-sonnet-5-5`. This did not submit a generation request.
+- No production learning records were test-written. Physical iPhone and iPad sync is pending; compare the devices' redacted diagnostics if their records still differ. The pinned Pages rollback target remains `0c878df0-d98e-4777-9529-be1d4e4e9ca2`; keep the database guard enabled on asset rollback.
