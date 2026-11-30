@@ -1,6 +1,8 @@
 # Project Context
 
-Last updated: 2026-11-30
+Last updated: 2026-12-01
+
+- v0.49.5 released: runtime `82040a8`, Cloudflare production `d88f0648` (preview `a387cd3e`). All 205 static resource hashes and anonymous API protections passed on both. Processing shows the batch's actual progress above every list, including cooldown, model request, scene save, pause and final counts. Batches with auto lookup off no longer show a lookup budget. Synthetic Edge tests passed on mobile and desktop, including tab changes, saved counts after reload and 429 pause. The user's original browser was not reloaded and its current batch state was not observed.
 
 - v0.49.4 released: runtime `0fe6d70`, Cloudflare production `eba30fda` (preview `30c3c31c`). Both matched all 205 static resource hashes and anonymous API protections. Slow recovery selects up to 20 eligible historical tasks and reuses saved results. It serializes new requests at 30-second intervals, persists the per-account cooldown across reloads, pauses on provider failures, and does not start lookups. Local and deployed-preview Edge tests used synthetic results and HTTP 429; ordinary refresh recovery also passed. The original Edge tab was located but browser control timed out, so no real batch was started by the agent.
 
