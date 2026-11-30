@@ -9,6 +9,7 @@
   const saved=await LearningStore.read(batch.owner,recoveryRateKey);
   const delay=Math.max(0,nextBatchRequest,Number(saved)||0)-Date.now();
   if(delay>0&&!batch.paused&&batch.owner===owner())await new Promise(resolve=>{
+   phase(batch,'等待下一次模型请求');
    const wake=()=>{clearTimeout(timer);delete batch.wake;resolve()},timer=setTimeout(wake,delay);
    batch.wake=wake;
   });
@@ -19,6 +20,7 @@
    return {writes:[[recoveryRateKey,nextBatchRequest]],result:true};
   });
   if(batch.paused||batch.owner!==owner())return false;
+  phase(batch,'正在请求模型');
   return true;
  }
  const visible=()=>activeView==='processing'&&node?.isConnected;
@@ -27,6 +29,21 @@
  async function change(account,mutate){if(account!==owner())throw Error('账号已切换，未修改处理记录。');const result=await LearningStore.atomic(account,[storage],values=>{if(account!==owner())throw Error('账号已切换。');const data=values.get(storage)||empty(),result=mutate(data);return {writes:[[storage,data]],result}});schedule();return result}
  const rowUpdate=(account,id,patch)=>change(account,data=>{const row=data.rows.find(r=>r.id===id);if(!row)throw Error('记录已移除。');Object.assign(row,patch,{updatedAt:new Date().toISOString()});return structuredClone(row)});
  function status(text){if(visible())node.querySelector('[data-processing-status]').textContent=text}
+ function showProgress(batch){
+  const host=node?.querySelector('[data-processing-progress]');
+  if(!host)return;
+  host.hidden=!batch;
+  if(!batch)return;
+  const total=batch.ids.length,{handled,collected,attention}=batch.progress;
+  const summary=(batch.recovery?'慢速补处理':'批量处理')+' · 已处理 '+handled+'/'+total+' 张';
+  const counts='已收集 '+collected+' · 需处理 '+attention+' · 剩余 '+(total-handled);
+  const detail=batch.finishedAt?(batch.paused?'已暂停':'本批结束'):batch.paused?'正在暂停':batch.phase&&batch.current?'第 '+batch.current+' 张 · '+batch.phase:'准备开始';
+  const label=host.querySelector('[data-progress-label]'),message=host.querySelector('[data-progress-detail]'),bar=host.querySelector('progress');
+  if(label.textContent!==summary)label.textContent=summary;
+  if(message.textContent!==detail+' · '+counts)message.textContent=detail+' · '+counts;
+  bar.max=total;bar.value=handled;
+ }
+ function phase(batch,value){batch.phase=value;if(run===batch)showProgress(batch)}
  function schedule(){clearTimeout(renderTimer);renderTimer=setTimeout(()=>{if(visible())render().catch(e=>status(e.message))},60)}
  function release(){urls.forEach(URL.revokeObjectURL);urls.clear()}
  async function open(){try{return await openView()}catch(e){status(e.message)}}
@@ -38,6 +55,9 @@
   const more=document.createElement('button');more.type='button';more.className='icon-btn';more.setAttribute('aria-label','处理记录更多操作');more.dataset.tip='更多操作';more.innerHTML=icon('ellipsis');node.querySelector('.learning-page-head .action-row').prepend(more);more.onclick=()=>SharedUI.menu(more,[{label:archived?'返回处理列表':'查看已归档记录',icon:'archive',run:()=>{tab='inbox';archived=!archived;selected.clear();render()}},{label:'导出处理记录（不含图片文件）',icon:'download',run:async()=>{try{const data=await read(account);if(account===owner())downloadText('Lexi-processing-records.json',JSON.stringify({format:'lexi-processing',...data},null,2))}catch(e){status(e.message)}}}]);
   node.querySelector('[data-processing-model]').onclick=async()=>{await SceneAI.chooseProfile(true);schedule()};
   const slow=document.createElement('button');slow.type='button';slow.hidden=true;slow.className='plain-btn';slow.dataset.processingRecover='';slow.innerHTML=icon('play')+'慢速补处理';node.querySelector('[data-processing-start]').after(slow);
+  const progress=document.createElement('div');progress.hidden=true;progress.className='processing-progress';progress.dataset.processingProgress='';progress.setAttribute('role','status');
+  progress.innerHTML='<strong data-progress-label></strong><progress aria-label="已处理素材"></progress><span data-progress-detail></span>';
+  node.querySelector('[data-processing-model-label]').after(progress);
   slow.onclick=()=>start(true).catch(e=>status(e.message));
   node.querySelector('[data-processing-start]').onclick=()=>start().catch(e=>status(e.message));node.querySelector('[data-processing-pause]').onclick=()=>{if(run){pauseBatch(run);status('已暂停后续任务，已经发送的分析会完成并保存。');schedule()}};
   node.querySelectorAll('[data-processing-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.processingTab;selected.clear();render()});node.querySelector('[data-processing-all]').onchange=e=>{node.querySelectorAll('[data-processing-select]').forEach(input=>{input.checked=e.target.checked;input.checked?selected.add(input.dataset.processingSelect):selected.delete(input.dataset.processingSelect)});schedule()};
@@ -67,11 +87,14 @@
  }
  async function render({explicit=false}={}){
   if(!visible())return;const account=owner(),token=++stamp,data=await read(account),rows=await sources(account);if(!visible()||account!==owner()||stamp!==token)return;
-  node.querySelector('[data-processing-count]').textContent=`原件与记录 ${data.rows.length} · 分析中 ${data.rows.filter(r=>r.state==='running').length} · 已收集 ${data.rows.filter(r=>r.state==='complete').length} · 需处理 ${data.rows.filter(r=>['error','attention','interrupted'].includes(r.state)).length}`;
+  node.querySelector('[data-processing-count]').textContent=`原件与记录 ${data.rows.length} · 处理中 ${data.rows.filter(r=>['running','collecting'].includes(r.state)).length} · 已收集 ${data.rows.filter(r=>r.state==='complete').length} · 需处理 ${data.rows.filter(r=>['error','attention','interrupted'].includes(r.state)).length}`;
   const settings=getSettings(),vision=settings.apiProfiles.find(p=>p.id===settings.sceneAI?.profileId),lookup=currentApiSettings(settings);
-  node.querySelector('[data-processing-model-label]').textContent=`识图：${vision?.name||'尚未选择'}${vision?.model?' · '+vision.model:''}　查词：${lookup.apiProfileName||'未配置'}${lookup.model?' · '+lookup.model:''}${run?' · 本批已预留 '+run.used+'/20 次查询':''}`;
+  node.querySelector('[data-processing-model-label]').textContent=`识图：${vision?.name||'尚未选择'}${vision?.model?' · '+vision.model:''}${run&&!run.autoQuery?' · 本批不自动查词':`　查词：${lookup.apiProfileName||'未配置'}${lookup.model?' · '+lookup.model:''}${run?.autoQuery?' · 查词额度 '+run.used+'/20':''}`}`;
+  const previous=data.runs.at(-1);
+  showProgress(run?.owner===account?run:previous?.finishedAt&&previous.progress?previous:null);
   node.querySelectorAll('[data-processing-tab]').forEach(b=>b.classList.toggle('active',b.dataset.processingTab===tab));node.querySelector('[data-processing-start]').disabled=!!run;node.querySelector('[data-processing-start]').textContent=tab==='inbox'?'开始处理':'加入处理列表';node.querySelector('[data-processing-pause]').hidden=!run;
   const slow=node.querySelector('[data-processing-recover]');slow.hidden=tab==='scenes'||tab==='inbox'&&archived;slow.disabled=!!run;
+  const lookupToggle=node.querySelector('[data-processing-auto-query]');lookupToggle.disabled=!!run;if(run?.recovery)lookupToggle.checked=false;
   const host=node.querySelector('[data-processing-list]');if(!explicit&&(host.contains(document.activeElement)||getSelection()?.toString()&&host.contains(getSelection().anchorNode)))return;
   host.innerHTML=rows.slice(0,limit).map(row=>`<article class="processing-row" data-processing-row="${esc(row.id)}"><input type="checkbox" aria-label="选择 ${esc(row.name)}" data-processing-select="${esc(row.id)}" ${selected.has(row.id)?'checked':''}><div class="processing-thumb" data-processing-thumb="${esc(row.scene.media?.[0]?.id||'')}">${icon('images')}</div><div class="processing-copy"><strong>${esc(row.name)}</strong><span>${esc((row.state==="ready"&&row.converted?"已保存 JPEG 副本":labels[row.state])||({check:'已有结果',reviewed:'已保存',existing:'已有场景'})[row.state]||row.state)}${row.outputs?.length?' · '+row.outputs.length+' 个场景':''}</span>${row.error?'<p class="processing-error">'+esc(row.error)+'</p>':''}${row.scene.sourceTitle?'<small>'+esc(row.scene.sourceTitle)+'</small>':''}</div><div class="processing-actions">${row.outputs?.length?'<button class="plain-btn" data-processing-result>打开场景</button>':''}${row.jobId?'<button class="icon-btn" data-processing-record aria-label="查看分析结果" data-tip="查看分析结果">'+icon('list')+'</button>':''}${tab==='inbox'?'<button class="icon-btn" data-processing-archive aria-label="归档记录，不删除素材" data-tip="归档记录">'+icon('archive')+'</button>':''}</div></article>`).join('')||'<section class="learning-empty"><h2>'+ (tab==='inbox'?'批量收集学习素材':'当前没有记录')+'</h2><p>导入截图，或从过往分析和已有场景加入处理列表。</p></section>';
   if(rows.length>limit){const more=document.createElement('button');more.type='button';more.className='plain-btn';more.textContent=`显示全部 ${rows.length} 条记录`;more.onclick=async()=>{const previousLimit=limit;limit=rows.length;await render({explicit:true});if(visible()&&account===owner())host.querySelectorAll('[data-processing-select]')[previousLimit]?.focus({preventScroll:true})};host.append(more)}
@@ -137,13 +160,43 @@
   const profile=requiresModel?await SceneAI.chooseProfile():null;if(requiresModel&&!profile||account!==owner())return;
   const autoQuery=!recovery&&node.querySelector('[data-processing-auto-query]').checked,lookup=currentApiSettings(),lookupHash=autoQuery?await SceneAITasks.fingerprint({id:lookup.activeApiProfileId,...lookup}):'';
   if(autoQuery&&(!lookup.apiUrl||!lookup.apiKey||!lookup.model))throw Error('自动查词需要完整的当前查词模型配置。');
-  const batch={id:crypto.randomUUID(),ids:rows.map(r=>r.id),owner:account,used:0,autoQuery,lookupHash,recovery,paused:false};await change(account,data=>data.runs.push({id:batch.id,ids:batch.ids,autoQuery,recovery,used:0,createdAt:new Date().toISOString()}));run=batch;schedule();let offset=0;
-  const worker=async()=>{while(offset<rows.length&&!batch.paused&&account===owner()){const row=rows[offset++];try{if(recovery){status(`慢速补处理 ${offset}/${rows.length} · 有结果直接复用，新请求至少间隔 30 秒`);await rowUpdate(account,row.id,{backlog:true,recoveryAttemptedAt:new Date().toISOString()})}await process(row,profile,batch)}catch(e){if(account!==owner())break;const live=(await read(account)).rows.find(r=>r.id===row.id);await rowUpdate(account,row.id,{state:live?.state==='complete'?'complete':'error',error:e.message}).catch(()=>{});if(/\b(401|403|429)\b|未取得可读|限流|额度|配额/.test(e.message)||recovery&&/HTTP 5\d\d|分析超时|能力验证失败|模型配置已变化|本机写入失败|磁盘|storage|quota/i.test(e.message))pauseBatch(batch)}}};
-  try{await worker()}finally{if(run===batch)run=null;if(account===owner()){for(const id of batch.ids)selected.delete(id);await change(account,data=>{const r=data.runs.find(r=>r.id===batch.id);if(r){r.finishedAt=new Date().toISOString();r.paused=batch.paused}}).catch(()=>{});await render();status(batch.paused?'已暂停，原件与成功结果保留。未开始项需手动继续。':'本批处理结束，已收集内容可进入学习；还有待处理原件时可再次开始下一批。')}}
+  const batch={id:crypto.randomUUID(),ids:rows.map(r=>r.id),owner:account,used:0,autoQuery,lookupHash,recovery,paused:false,progress:{handled:0,collected:0,attention:0}};
+  await change(account,data=>data.runs.push({id:batch.id,ids:batch.ids,autoQuery,recovery,used:0,createdAt:new Date().toISOString()}));
+  run=batch;showProgress(batch);schedule();
+  try{
+   for(const [index,row] of rows.entries()){
+    if(batch.paused||account!==owner())break;
+    batch.current=index+1;phase(batch,'准备素材');let outcome;
+    try{
+     if(recovery)await rowUpdate(account,row.id,{backlog:true,recoveryAttemptedAt:new Date().toISOString()});
+     outcome=await process(row,profile,batch);
+    }catch(e){
+     if(account!==owner())break;
+     const live=(await read(account)).rows.find(r=>r.id===row.id);
+     const interrupted=batch.paused&&e.message==='批次已暂停，尚未发送下一次模型请求。';
+     outcome=live?.state==='complete'?'complete':interrupted?null:'error';
+     await rowUpdate(account,row.id,{state:outcome||'interrupted',error:e.message}).catch(()=>{});
+     if(/\b(401|403|429)\b|未取得可读|限流|额度|配额/.test(e.message)||recovery&&/HTTP 5\d\d|分析超时|能力验证失败|模型配置已变化|本机写入失败|磁盘|storage|quota/i.test(e.message))pauseBatch(batch);
+    }
+    if(outcome){batch.progress.handled++;batch.progress[outcome==='complete'?'collected':'attention']++}
+    if(account===owner())showProgress(batch);
+   }
+  }finally{
+   if(run===batch)run=null;
+   if(account===owner()){
+    for(const id of batch.ids)selected.delete(id);
+    batch.finishedAt=new Date().toISOString();
+    await change(account,data=>{const r=data.runs.find(r=>r.id===batch.id);if(r)Object.assign(r,{finishedAt:batch.finishedAt,paused:batch.paused,progress:batch.progress})}).catch(()=>{});
+    await render();if(account===owner()){
+     showProgress(batch);
+     status(batch.paused?'已暂停，原件与成功结果保留。未开始项需手动继续。':'本批处理结束，已收集内容可进入学习；还有待处理原件时可再次开始下一批。');
+    }
+   }
+  }
  }
  async function process(row,profile,batch){
   const account=batch.owner;let job=row.jobId&&(await SceneAITasks.list(account)).find(j=>j.id===row.jobId);
-  if(row.state==='complete')return;
+  if(row.state==='complete')return 'complete';
   if(!job?.result){
    if(job&&['running','queued'].includes(job.state))throw Error('此分析任务已在其他入口执行，完成后可复用结果。');
    const input=job?.scene||row.scene;
@@ -155,9 +208,9 @@
    if(!job){job=await SceneAITasks.create(profile,row.scene,{capture:true,useImage:!!row.scene.media?.length,autoApply:false,batch:true});await rowUpdate(account,row.id,{jobId:job.id})}
    await rowUpdate(account,row.id,{state:'running',error:''});await SceneAITasks.execute(job,profile,{resume:true,useCurrentProfile:true,beforeRequest:async()=>{if(!await waitForBatchRequest(batch))throw Error('批次已暂停，尚未发送下一次模型请求。')}});job=(await SceneAITasks.list(account)).find(j=>j.id===job.id);
   }
-  if(account!==owner())return;const result=job?.result;if(!result)throw Error('分析结果未保存，未收集场景。');await rowUpdate(account,row.id,{state:'collecting',error:''});
+  if(account!==owner())return;const result=job?.result;if(!result)throw Error('分析结果未保存，未收集场景。');phase(batch,'正在保存场景');await rowUpdate(account,row.id,{state:'collecting',error:''});
   const candidates=result.dialogues||[result],seen=new Set(),eligible=candidates.filter(v=>{const signature=JSON.stringify([v.quote,v.translation,v.speaker]);if(!v.quote?.trim()||v.complete===false||seen.has(signature))return false;seen.add(signature);return true}),outputs=[];
-  if(!eligible.length){await rowUpdate(account,row.id,{state:candidates.length?'attention':'skipped',error:candidates.length?'句子不完整，原件和候选保留，可打开分析结果选择。':'',outputs:[]});return}
+  if(!eligible.length){await rowUpdate(account,row.id,{state:candidates.length?'attention':'skipped',error:candidates.length?'句子不完整，原件和候选保留，可打开分析结果选择。':'',outputs:[]});return 'attention'}
   const existingId=row.existingId||job.bound?.groupId;
   if(existingId||job.state==='reviewed'){
    const group=SceneUI.sceneGroups().find(g=>g.scene.groupId===existingId);if(!group)throw Error('原场景已移除，未重新创建。');
@@ -184,12 +237,13 @@
      const signature=id+'\0'+normalizeSearch(target.phrase),stored=(await read(account)).rows.find(r=>r.id===row.id);if(stored?.submitted?.includes(signature))continue;
      const matches=getHistory().filter(v=>[v.query,historyDisplayTitle(v)].some(q=>normalizeSearch(q)===normalizeSearch(target.phrase)));if(matches.length>1){await rowUpdate(account,row.id,{error:'存在多个已有词条，请在场景中选择关联；其他项目继续。'});continue}
      if(batch.used>=20){await rowUpdate(account,row.id,{error:'本批20次查询预算已用完，其余学习重点保留。'});break}
-     if(!matches.length&&!await waitForBatchRequest(batch))return;
+     if(!matches.length&&!await waitForBatchRequest(batch))return 'complete';
      const reserved=await change(account,data=>{const rowLive=data.rows.find(r=>r.id===row.id),r=data.runs.find(r=>r.id===batch.id);if(!rowLive||!r||rowLive.state==='archived')throw Error('处理记录已改变。');rowLive.submitted=rowLive.submitted||[];if(r.used>=20||rowLive.submitted.includes(signature))return false;rowLive.submitted.push(signature);r.used++;batch.used=r.used;return true});if(!reserved){await rowUpdate(account,row.id,{error:'本批查询预算已用完或此项已提交，其他学习重点保留。'});break}
      try{const accepted=await SceneUI.queueSceneQueries(id,[target.phrase],{direction:'',note:'批量素材学习，重点解释此语境。',processingLookupId:crypto.randomUUID(),processingOwner:account,processingProfileHash:batch.lookupHash,entryIds:matches.length===1?{[normalizeSearch(target.phrase)]:matches[0].id}:{}});if(accepted.failed.length)throw Error('查词未提交，场景已保留，可从场景重试。');await waitForQuery(account,id,target.phrase)}catch(error){batch.paused=true;throw error}
     }
    }
   }
+  return 'complete';
  }
  function waitForQuery(account,groupId,query){return new Promise((resolve,reject)=>{
   const cleanup=()=>{clearTimeout(timer);document.removeEventListener('lexi-scene-task',check);document.removeEventListener('lexi-auth-context',check)},finish=error=>{cleanup();error?reject(error):resolve()},check=()=>{if(account!==owner())return finish(Error('账号已切换。'));const task=SceneUI.tasks().map(v=>v[1]).find(v=>v.request.sceneGroupId===groupId&&normalizeSearch(v.request.query)===normalizeSearch(query));if(task?.status==='complete')finish();else if(task?.status==='error')finish(Error(task.message||'查词未完成，本批暂停，场景和结果保留。'))},timer=setTimeout(()=>finish(Error('查询仍未完成，已暂停后续自动查询；现有任务保留。')),120000);
