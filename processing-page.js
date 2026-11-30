@@ -1,14 +1,24 @@
 (function(root){
  'use strict';
- const owner=()=>cloudUser?.id||'local',storage='processing:inbox:v1',esc=v=>escapeHTML(String(v??''));
+ const owner=()=>cloudUser?.id||'local',storage='processing:inbox:v1',recoveryRateKey='processing:recovery-rate:v1',esc=v=>escapeHTML(String(v??''));
  const labels={ready:'原件已保存',running:'正在分析',collecting:'正在收集',complete:'已收集',skipped:'未发现完整对话',attention:'需处理',error:'处理失败',interrupted:'待恢复',archived:'已归档'};
  let node,tab='inbox',selected=new Set(),run=null,renderTimer=0,stamp=0,busyImport=false,starting=false,limit=100,archived=false,urls=new Map();
  let nextBatchRequest=0;
+ function pauseBatch(batch){batch.paused=true;batch.wake?.()}
  async function waitForBatchRequest(batch){
-  const delay=Math.max(0,nextBatchRequest-Date.now());
-  if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+  const saved=await LearningStore.read(batch.owner,recoveryRateKey);
+  const delay=Math.max(0,nextBatchRequest,Number(saved)||0)-Date.now();
+  if(delay>0&&!batch.paused&&batch.owner===owner())await new Promise(resolve=>{
+   const wake=()=>{clearTimeout(timer);delete batch.wake;resolve()},timer=setTimeout(wake,delay);
+   batch.wake=wake;
+  });
   if(batch.paused||batch.owner!==owner())return false;
-  nextBatchRequest=Date.now()+8000;
+  nextBatchRequest=Date.now()+(batch.recovery?30000:8000);
+  if(batch.recovery)await LearningStore.atomic(batch.owner,[recoveryRateKey],()=>{
+   if(batch.paused||batch.owner!==owner())return {writes:[],result:false};
+   return {writes:[[recoveryRateKey,nextBatchRequest]],result:true};
+  });
+  if(batch.paused||batch.owner!==owner())return false;
   return true;
  }
  const visible=()=>activeView==='processing'&&node?.isConnected;
@@ -27,7 +37,9 @@
   node.querySelector('[data-processing-study]').onclick=()=>showView('study');
   const more=document.createElement('button');more.type='button';more.className='icon-btn';more.setAttribute('aria-label','处理记录更多操作');more.dataset.tip='更多操作';more.innerHTML=icon('ellipsis');node.querySelector('.learning-page-head .action-row').prepend(more);more.onclick=()=>SharedUI.menu(more,[{label:archived?'返回处理列表':'查看已归档记录',icon:'archive',run:()=>{tab='inbox';archived=!archived;selected.clear();render()}},{label:'导出处理记录（不含图片文件）',icon:'download',run:async()=>{try{const data=await read(account);if(account===owner())downloadText('Lexi-processing-records.json',JSON.stringify({format:'lexi-processing',...data},null,2))}catch(e){status(e.message)}}}]);
   node.querySelector('[data-processing-model]').onclick=async()=>{await SceneAI.chooseProfile(true);schedule()};
-  node.querySelector('[data-processing-start]').onclick=()=>start().catch(e=>status(e.message));node.querySelector('[data-processing-pause]').onclick=()=>{if(run){run.paused=true;status('已暂停后续任务，正在进行的分析会完成并保存。');schedule()}};
+  const slow=document.createElement('button');slow.type='button';slow.hidden=true;slow.className='plain-btn';slow.dataset.processingRecover='';slow.innerHTML=icon('play')+'慢速补处理';node.querySelector('[data-processing-start]').after(slow);
+  slow.onclick=()=>start(true).catch(e=>status(e.message));
+  node.querySelector('[data-processing-start]').onclick=()=>start().catch(e=>status(e.message));node.querySelector('[data-processing-pause]').onclick=()=>{if(run){pauseBatch(run);status('已暂停后续任务，已经发送的分析会完成并保存。');schedule()}};
   node.querySelectorAll('[data-processing-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.processingTab;selected.clear();render()});node.querySelector('[data-processing-all]').onchange=e=>{node.querySelectorAll('[data-processing-select]').forEach(input=>{input.checked=e.target.checked;input.checked?selected.add(input.dataset.processingSelect):selected.delete(input.dataset.processingSelect)});schedule()};
   const data=await read(account);if(account!==owner())return;if(!run)await change(account,d=>{for(const row of d.rows)if(['running','collecting'].includes(row.state)){row.state='interrupted';row.error='上次处理未完成，点击开始处理恢复；已有结果不会重复生成。'}});
   await render();if(data.rows.some(r=>r.state==='interrupted'))status('未完成项已保留。开始处理前可选择恢复范围。');
@@ -59,6 +71,7 @@
   const settings=getSettings(),vision=settings.apiProfiles.find(p=>p.id===settings.sceneAI?.profileId),lookup=currentApiSettings(settings);
   node.querySelector('[data-processing-model-label]').textContent=`识图：${vision?.name||'尚未选择'}${vision?.model?' · '+vision.model:''}　查词：${lookup.apiProfileName||'未配置'}${lookup.model?' · '+lookup.model:''}${run?' · 本批已预留 '+run.used+'/20 次查询':''}`;
   node.querySelectorAll('[data-processing-tab]').forEach(b=>b.classList.toggle('active',b.dataset.processingTab===tab));node.querySelector('[data-processing-start]').disabled=!!run;node.querySelector('[data-processing-start]').textContent=tab==='inbox'?'开始处理':'加入处理列表';node.querySelector('[data-processing-pause]').hidden=!run;
+  const slow=node.querySelector('[data-processing-recover]');slow.hidden=tab==='scenes'||tab==='inbox'&&archived;slow.disabled=!!run;
   const host=node.querySelector('[data-processing-list]');if(!explicit&&(host.contains(document.activeElement)||getSelection()?.toString()&&host.contains(getSelection().anchorNode)))return;
   host.innerHTML=rows.slice(0,limit).map(row=>`<article class="processing-row" data-processing-row="${esc(row.id)}"><input type="checkbox" aria-label="选择 ${esc(row.name)}" data-processing-select="${esc(row.id)}" ${selected.has(row.id)?'checked':''}><div class="processing-thumb" data-processing-thumb="${esc(row.scene.media?.[0]?.id||'')}">${icon('images')}</div><div class="processing-copy"><strong>${esc(row.name)}</strong><span>${esc((row.state==="ready"&&row.converted?"已保存 JPEG 副本":labels[row.state])||({check:'已有结果',reviewed:'已保存',existing:'已有场景'})[row.state]||row.state)}${row.outputs?.length?' · '+row.outputs.length+' 个场景':''}</span>${row.error?'<p class="processing-error">'+esc(row.error)+'</p>':''}${row.scene.sourceTitle?'<small>'+esc(row.scene.sourceTitle)+'</small>':''}</div><div class="processing-actions">${row.outputs?.length?'<button class="plain-btn" data-processing-result>打开场景</button>':''}${row.jobId?'<button class="icon-btn" data-processing-record aria-label="查看分析结果" data-tip="查看分析结果">'+icon('list')+'</button>':''}${tab==='inbox'?'<button class="icon-btn" data-processing-archive aria-label="归档记录，不删除素材" data-tip="归档记录">'+icon('archive')+'</button>':''}</div></article>`).join('')||'<section class="learning-empty"><h2>'+ (tab==='inbox'?'批量收集学习素材':'当前没有记录')+'</h2><p>导入截图，或从过往分析和已有场景加入处理列表。</p></section>';
   if(rows.length>limit){const more=document.createElement('button');more.type='button';more.className='plain-btn';more.textContent=`显示全部 ${rows.length} 条记录`;more.onclick=async()=>{const previousLimit=limit;limit=rows.length;await render({explicit:true});if(visible()&&account===owner())host.querySelectorAll('[data-processing-select]')[previousLimit]?.focus({preventScroll:true})};host.append(more)}
@@ -74,31 +87,58 @@
   });node.querySelector('[data-processing-all]').checked=rows.length>0&&rows.slice(0,limit).every(r=>selected.has(r.id));
  }
  async function stage(){const account=owner(),rows=(await sources(account)).filter(r=>selected.has(r.id));if(!rows.length)throw Error('请先选择内容。');if(rows.length>20)throw Error('每次最多加入20项。');
-  const groups=new Set(SceneUI.sceneGroups().map(g=>g.scene.groupId)),ids=await change(account,data=>{
+  const ids=await stageRows(account,rows);
+  if(account!==owner())return;selected=new Set(ids);tab='inbox';archived=false;await render({explicit:true});status(ids.length?`已加入并选中 ${ids.length} 项。点击开始处理；已有结果会复用。`:'所选项目已在处理列表，或原场景已移除。未新增。')
+ }
+ async function stageRows(account,rows,recovery=false){
+  const groups=new Set(SceneUI.sceneGroups().map(g=>g.scene.groupId));return change(account,data=>{
    const added=[];
    for(const row of rows){
     const groupId=row.job?.bound?.groupId||row.scene.groupId;
     if(row.job&&(data.rows.some(r=>r.jobId===row.job.id)||row.job.state==='reviewed'&&!groups.has(groupId))||!row.job&&data.rows.some(r=>r.existingId===groupId))continue;
     const id=crypto.randomUUID(),createdAt=row.job?.createdAt||row.scene.createdAt||new Date().toISOString();
-    data.rows.unshift({id,scene:structuredClone(row.scene),existingId:groups.has(groupId)?groupId:'',expected:SceneUI.supplementVersion(groupId),jobId:row.job?.id||'',name:row.name,state:'ready',outputs:[],submitted:[],createdAt});added.push(id);
+    data.rows.unshift({id,scene:structuredClone(row.scene),existingId:groups.has(groupId)?groupId:'',expected:SceneUI.supplementVersion(groupId),jobId:row.job?.id||'',name:row.name,state:'ready',outputs:[],submitted:[],createdAt,...(recovery?{backlog:true}:{})});added.push(id);
    }
    return added;
   });
-  if(account!==owner())return;selected=new Set(ids);tab='inbox';archived=false;await render({explicit:true});status(ids.length?`已加入并选中 ${ids.length} 项。点击开始处理；已有结果会复用。`:'所选项目已在处理列表，或原场景已移除。未新增。')
  }
- async function start(){
+ async function recoverBatch(account){
+  const data=await read(account),jobs=await SceneAITasks.list(account),byId=new Map(jobs.map(job=>[job.id,job])),used=new Set(data.rows.map(row=>row.jobId));
+  const retryable=job=>['error','interrupted'].includes(job?.state)||job?.state==='check'&&!!job.result;
+  const staged=data.rows.filter(row=>['ready','error','interrupted'].includes(row.state)&&(retryable(byId.get(row.jobId))||row.backlog&&!row.jobId))
+   .sort((a,b)=>(a.recoveryAttemptedAt||'').localeCompare(b.recoveryAttemptedAt||''));
+  const fresh=jobs.filter(job=>retryable(job)&&!used.has(job.id))
+   .sort((a,b)=>String(a.createdAt||'').localeCompare(String(b.createdAt||'')));
+  if(account!==owner())return;
+  const first=staged.filter(row=>!row.recoveryAttemptedAt).slice(0,20);
+  const next=fresh.slice(0,20-first.length);
+  const remaining=staged.filter(row=>row.recoveryAttemptedAt).slice(0,20-first.length-next.length);
+  const count=first.length+next.length+remaining.length;
+  if(!count)throw Error('没有可慢速恢复的过往分析。已完成、归档和手动停止的任务不会重跑。');
+  const confirmed=askConfirm(`处理 ${count} 条过往分析。已有结果直接复用；其余使用当前确认的场景 AI 配置，每 30 秒最多发送一次请求，不自动查词。请保持此网页打开。`,'慢速补处理');
+  const confirm=document.getElementById('confirm-ok');if(confirm){confirm.className='plain-btn primary-btn';confirm.textContent='开始补处理'}
+  if(!await confirmed||account!==owner())return;
+  const added=next.length?await stageRows(account,next.map(job=>({job,scene:job.scene,name:job.result?.title||job.scene.title||job.scene.quote||'过往分析'})),true):[];
+  if(account!==owner())return;
+  const ids=[...first.map(row=>row.id),...added,...remaining.map(row=>row.id)];
+  if(!ids.length)throw Error('任务状态已变化，没有启动请求。');
+  selected=new Set(ids);tab='inbox';archived=false;await render({explicit:true});
+  return startRun({recovery:true,ids});
+ }
+ async function start(recovery=false){
   if(run||starting)return;starting=true;
-  try{if(!navigator.locks)throw Error('浏览器缺少安全任务锁，未启动重复处理。');return await navigator.locks.request('lexi-processing:'+owner(),{ifAvailable:true},lock=>{if(!lock)throw Error('另一个标签页正在处理此账号的素材。');return startRun()})}finally{starting=false}
+  const account=owner();
+  try{if(!navigator.locks)throw Error('浏览器缺少安全任务锁，未启动重复处理。');return await navigator.locks.request('lexi-processing:'+account,{ifAvailable:true},lock=>{if(!lock)throw Error('另一个标签页正在处理此账号的素材。');if(account===owner())return recovery?recoverBatch(account):startRun()})}finally{starting=false}
  }
- async function startRun(){
-  if(run)return;if(tab!=='inbox')return stage();const account=owner(),data=await read(account);if(!selected.size&&!archived)data.rows.filter(r=>r.state==='ready').slice(0,20).forEach(r=>selected.add(r.id));const rows=data.rows.filter(r=>selected.has(r.id)&&r.state!=='archived'&&r.state!=='complete');if(!rows.length)throw Error('当前没有选中的未完成项，请选择需恢复的记录。');if(rows.length>20)throw Error('每次最多处理20项，其余原件已保留。');
+ async function startRun({recovery=false,ids=null}={}){
+  if(run)return;if(!ids&&tab!=='inbox')return stage();const account=owner(),data=await read(account);if(!ids&&!selected.size&&!archived)data.rows.filter(r=>r.state==='ready').slice(0,20).forEach(r=>selected.add(r.id));const rows=(ids?ids.map(id=>data.rows.find(row=>row.id===id)):data.rows.filter(r=>selected.has(r.id))).filter(r=>r&&r.state!=='archived'&&r.state!=='complete');if(!rows.length)throw Error('当前没有选中的未完成项，请选择需恢复的记录。');if(rows.length>20)throw Error('每次最多处理20项，其余原件已保留。');
   const jobs=new Map((await SceneAITasks.list(account)).map(job=>[job.id,job]));
   const requiresModel=rows.some(row=>!jobs.get(row.jobId)?.result);
   const profile=requiresModel?await SceneAI.chooseProfile():null;if(requiresModel&&!profile||account!==owner())return;
-  const autoQuery=node.querySelector('[data-processing-auto-query]').checked,lookup=currentApiSettings(),lookupHash=await SceneAITasks.fingerprint({id:lookup.activeApiProfileId,...lookup});
+  const autoQuery=!recovery&&node.querySelector('[data-processing-auto-query]').checked,lookup=currentApiSettings(),lookupHash=autoQuery?await SceneAITasks.fingerprint({id:lookup.activeApiProfileId,...lookup}):'';
   if(autoQuery&&(!lookup.apiUrl||!lookup.apiKey||!lookup.model))throw Error('自动查词需要完整的当前查词模型配置。');
-  const batch={id:crypto.randomUUID(),ids:rows.map(r=>r.id),owner:account,used:0,autoQuery,lookupHash,paused:false};await change(account,data=>data.runs.push({id:batch.id,ids:batch.ids,autoQuery,used:0,createdAt:new Date().toISOString()}));run=batch;schedule();let offset=0;
-  const worker=async()=>{while(offset<rows.length&&!batch.paused&&account===owner()){const row=rows[offset++];try{await process(row,profile,batch)}catch(e){if(account!==owner())break;const live=(await read(account)).rows.find(r=>r.id===row.id);await rowUpdate(account,row.id,{state:live?.state==='complete'?'complete':'error',error:e.message}).catch(()=>{});if(/\b(401|403|429)\b|未取得可读|限流|额度|配额/.test(e.message))batch.paused=true}}};
+  const batch={id:crypto.randomUUID(),ids:rows.map(r=>r.id),owner:account,used:0,autoQuery,lookupHash,recovery,paused:false};await change(account,data=>data.runs.push({id:batch.id,ids:batch.ids,autoQuery,recovery,used:0,createdAt:new Date().toISOString()}));run=batch;schedule();let offset=0;
+  const worker=async()=>{while(offset<rows.length&&!batch.paused&&account===owner()){const row=rows[offset++];try{if(recovery){status(`慢速补处理 ${offset}/${rows.length} · 有结果直接复用，新请求至少间隔 30 秒`);await rowUpdate(account,row.id,{backlog:true,recoveryAttemptedAt:new Date().toISOString()})}await process(row,profile,batch)}catch(e){if(account!==owner())break;const live=(await read(account)).rows.find(r=>r.id===row.id);await rowUpdate(account,row.id,{state:live?.state==='complete'?'complete':'error',error:e.message}).catch(()=>{});if(/\b(401|403|429)\b|未取得可读|限流|额度|配额/.test(e.message)||recovery&&/HTTP 5\d\d|分析超时|能力验证失败|模型配置已变化|本机写入失败|磁盘|storage|quota/i.test(e.message))pauseBatch(batch)}}};
   try{await worker()}finally{if(run===batch)run=null;if(account===owner()){for(const id of batch.ids)selected.delete(id);await change(account,data=>{const r=data.runs.find(r=>r.id===batch.id);if(r){r.finishedAt=new Date().toISOString();r.paused=batch.paused}}).catch(()=>{});await render();status(batch.paused?'已暂停，原件与成功结果保留。未开始项需手动继续。':'本批处理结束，已收集内容可进入学习；还有待处理原件时可再次开始下一批。')}}
  }
  async function process(row,profile,batch){
@@ -158,7 +198,7 @@
  document.addEventListener('paste',e=>{if(!visible()||e.target.closest('input,textarea,[contenteditable]')||document.querySelector('dialog[open]'))return;const files=SceneData.transferredFiles(e.clipboardData);if(files.length){e.preventDefault();receive(files).catch(err=>status(err.message))}},true);
  document.addEventListener('dragover',e=>{if(visible()&&[...(e.dataTransfer?.types||[])].includes('Files'))e.preventDefault()},true);
  document.addEventListener('drop',e=>{if(!visible()||document.querySelector('dialog[open]'))return;const files=SceneData.transferredFiles(e.dataTransfer);if(files.length){e.preventDefault();receive(files).catch(err=>status(err.message))}},true);
- document.addEventListener('lexi-auth-context',()=>{if(run)run.paused=true;selected.clear();release();stamp++;if(node)node.replaceChildren();if(activeView==='processing')open()});
+ document.addEventListener('lexi-auth-context',()=>{if(run)pauseBatch(run);selected.clear();release();stamp++;if(node)node.replaceChildren();if(activeView==='processing')open()});
  SceneAITasks.subscribe(schedule);
  root.ProcessingPage=Object.freeze({open,receive,read,start,refresh:schedule,openSource(value){tab=['inbox','records','scenes'].includes(value)?value:'inbox';if(activeView==='processing')open();else showView('processing')}});if(activeView==='processing')open();
 })(globalThis);
