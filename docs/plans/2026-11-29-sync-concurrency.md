@@ -47,3 +47,31 @@ Sources: [EDB PostgreSQL binary releases](https://www.enterprisedb.com/download-
 3. An emergency database rollback can disable only the guard trigger with `ALTER TABLE public.study_store DISABLE TRIGGER z_lexi_guard_sync_write`. On reactivation use `ENABLE TRIGGER` on the same trigger. Review this separately: disabling the guard reopens unchecked legacy writes and the original overwrite risk. The local rehearsal does the disable and a synthetic old-client update inside one transaction and rolls it back. It then confirms that the prior rows and HTTP 428 remain in effect. Neither procedure restores an old data snapshot.
 
 Production migration and promotion are blocked on production metadata access and a verified backup. No hosted branch was provisioned, production DDL applied, or physical-device data accessed.
+
+## Frozen release handoff
+
+The database operator subsequently reported that the production SQL connection was reachable and that the table constraints, trigger, RLS policies and authenticated grants were checked. That operator owns the private snapshot and migration. Promotion remains pending their confirmation that the snapshot is verified, the guarded RPC and write trigger are installed, and PostgREST has loaded the schema.
+
+- Candidate runtime commit: `cc77c1c`
+- Frozen preview: [0.49.2](https://6bae761a.ai-vocab-tool.pages.dev)
+- Frozen `dist` contains 205 public files plus `_routes.json`. SHA-256 of the manifest formed by sorting relative filenames with Node's default string sort and concatenating `forward/slash/path\0fileSha256\n` is `430d2206a147a3ea23485ee4f8c9897032bfc85a90fc923eb2cb1ad3743bb70d`.
+- Rollback target: `0c878df0-d98e-4777-9529-be1d4e4e9ca2`, [0.49.1](https://0c878df0.ai-vocab-tool.pages.dev). Keep the write guard enabled during an asset rollback.
+
+Run from the repository root only after the database handoff. Keep the frozen build in place. Verify the assets against the accepted preview immediately before promotion.
+
+```powershell
+$wrangler = Join-Path $env:LOCALAPPDATA 'npm-cache/_npx/0a46806eee71b756/node_modules/wrangler/bin/wrangler.js'
+$runtime = (git rev-parse --verify 'cc77c1c^{commit}').Trim()
+git diff --exit-code $runtime -- api functions pages-routes.json wrangler.toml
+if ($LASTEXITCODE -ne 0) { throw 'The Functions or routes differ from the accepted preview.' }
+node -e 'const fs=require("fs"),p=require("path"),c=require("crypto");const h=c.createHash("sha256");for(const f of fs.readdirSync("dist",{recursive:true}).filter(f=>fs.statSync(p.join("dist",f)).isFile()).sort())h.update(f.split(p.sep).join("/")+"\0"+c.createHash("sha256").update(fs.readFileSync(p.join("dist",f))).digest("hex")+"\n");if(h.digest("hex")!=="430d2206a147a3ea23485ee4f8c9897032bfc85a90fc923eb2cb1ad3743bb70d")throw Error("Frozen build changed")'
+if ($LASTEXITCODE -ne 0) { throw 'The local frozen build has changed.' }
+node --use-env-proxy scripts/check-release-resources.cjs https://6bae761a.ai-vocab-tool.pages.dev
+if ($LASTEXITCODE -ne 0) { throw 'The preview or local build differs from the accepted release.' }
+node --use-env-proxy $wrangler pages deploy dist --project-name ai-vocab-tool --branch main --commit-hash $runtime
+if ($LASTEXITCODE -ne 0) { throw 'Production deploy failed. Keep the database guard in place.' }
+node --use-env-proxy scripts/check-release-resources.cjs https://ai-vocab-tool.pages.dev
+if ($LASTEXITCODE -ne 0) { throw 'Production release verification failed.' }
+```
+
+Record the immutable production URL and confirm its version label. The verifier checks 205 byte-identical static resources, anonymous 401 on sync, Anki, sources and media-v2, and 405 on legacy media. These checks do not substitute for the two physical devices' authenticated sync diagnostics.
