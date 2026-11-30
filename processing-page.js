@@ -3,6 +3,14 @@
  const owner=()=>cloudUser?.id||'local',storage='processing:inbox:v1',esc=v=>escapeHTML(String(v??''));
  const labels={ready:'原件已保存',running:'正在分析',collecting:'正在收集',complete:'已收集',skipped:'未发现完整对话',attention:'需处理',error:'处理失败',interrupted:'待恢复',archived:'已归档'};
  let node,tab='inbox',selected=new Set(),run=null,renderTimer=0,stamp=0,busyImport=false,starting=false,limit=100,archived=false,urls=new Map();
+ let nextBatchRequest=0;
+ async function waitForBatchRequest(batch){
+  const delay=Math.max(0,nextBatchRequest-Date.now());
+  if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+  if(batch.paused||batch.owner!==owner())return false;
+  nextBatchRequest=Date.now()+8000;
+  return true;
+ }
  const visible=()=>activeView==='processing'&&node?.isConnected;
  const empty=()=>({version:1,rows:[],runs:[]});
  const read=async(account=owner())=>(await LearningStore.read(account,storage))||empty();
@@ -65,38 +73,64 @@
    archive?.addEventListener('click',async()=>{try{if(run?.ids.includes(row.id))return status('此项正在本批处理中，请先暂停并等待当前项完成。');await rowUpdate(account,row.id,row.state==='archived'?{state:row.previousState||'ready'}:{state:'archived',previousState:row.state});selected.delete(row.id);if(row.state!=='archived')notify('处理记录已归档，场景和原件保留。','good','素材处理',true,{label:'撤销',run:()=>rowUpdate(account,row.id,{state:row.state})})}catch(e){status(e.message)}});
   });node.querySelector('[data-processing-all]').checked=rows.length>0&&rows.slice(0,limit).every(r=>selected.has(r.id));
  }
- async function stage(){const account=owner(),rows=(await sources(account)).filter(r=>selected.has(r.id));if(!rows.length)throw Error('请先选择内容。');if(rows.length>20)throw Error('每次最多加入20项。');await change(account,data=>{for(const row of rows){if(row.job&&data.rows.some(r=>r.jobId===row.job.id)||!row.job&&data.rows.some(r=>r.existingId===row.scene.groupId))continue;data.rows.unshift({id:crypto.randomUUID(),scene:structuredClone(row.scene),existingId:SceneUI.sceneGroups().some(g=>g.scene.groupId===row.scene.groupId)?row.scene.groupId:'',expected:SceneUI.supplementVersion(row.scene.groupId),jobId:row.job?.id||'',name:row.name,state:'ready',outputs:[],submitted:[],createdAt:new Date().toISOString()})}});selected.clear();tab='inbox';await render();status('已加入处理列表。选择项目后点击开始处理；已有结果会复用。')}
+ async function stage(){const account=owner(),rows=(await sources(account)).filter(r=>selected.has(r.id));if(!rows.length)throw Error('请先选择内容。');if(rows.length>20)throw Error('每次最多加入20项。');
+  const groups=new Set(SceneUI.sceneGroups().map(g=>g.scene.groupId)),ids=await change(account,data=>{
+   const added=[];
+   for(const row of rows){
+    const groupId=row.job?.bound?.groupId||row.scene.groupId;
+    if(row.job&&(data.rows.some(r=>r.jobId===row.job.id)||row.job.state==='reviewed'&&!groups.has(groupId))||!row.job&&data.rows.some(r=>r.existingId===groupId))continue;
+    const id=crypto.randomUUID(),createdAt=row.job?.createdAt||row.scene.createdAt||new Date().toISOString();
+    data.rows.unshift({id,scene:structuredClone(row.scene),existingId:groups.has(groupId)?groupId:'',expected:SceneUI.supplementVersion(groupId),jobId:row.job?.id||'',name:row.name,state:'ready',outputs:[],submitted:[],createdAt});added.push(id);
+   }
+   return added;
+  });
+  if(account!==owner())return;selected=new Set(ids);tab='inbox';archived=false;await render({explicit:true});status(ids.length?`已加入并选中 ${ids.length} 项。点击开始处理；已有结果会复用。`:'所选项目已在处理列表，或原场景已移除。未新增。')
+ }
  async function start(){
   if(run||starting)return;starting=true;
   try{if(!navigator.locks)throw Error('浏览器缺少安全任务锁，未启动重复处理。');return await navigator.locks.request('lexi-processing:'+owner(),{ifAvailable:true},lock=>{if(!lock)throw Error('另一个标签页正在处理此账号的素材。');return startRun()})}finally{starting=false}
  }
  async function startRun(){
   if(run)return;if(tab!=='inbox')return stage();const account=owner(),data=await read(account);if(!selected.size&&!archived)data.rows.filter(r=>r.state==='ready').slice(0,20).forEach(r=>selected.add(r.id));const rows=data.rows.filter(r=>selected.has(r.id)&&r.state!=='archived'&&r.state!=='complete');if(!rows.length)throw Error('当前没有选中的未完成项，请选择需恢复的记录。');if(rows.length>20)throw Error('每次最多处理20项，其余原件已保留。');
-  const requiresModel=[];for(const row of rows){const job=row.jobId&&(await SceneAITasks.list(account)).find(j=>j.id===row.jobId);if(!job?.result)requiresModel.push(row)}
-  const profile=requiresModel.length?await SceneAI.chooseProfile():null;if(requiresModel.length&&!profile||account!==owner())return;
+  const jobs=new Map((await SceneAITasks.list(account)).map(job=>[job.id,job]));
+  const requiresModel=rows.some(row=>!jobs.get(row.jobId)?.result);
+  const profile=requiresModel?await SceneAI.chooseProfile():null;if(requiresModel&&!profile||account!==owner())return;
   const autoQuery=node.querySelector('[data-processing-auto-query]').checked,lookup=currentApiSettings(),lookupHash=await SceneAITasks.fingerprint({id:lookup.activeApiProfileId,...lookup});
   if(autoQuery&&(!lookup.apiUrl||!lookup.apiKey||!lookup.model))throw Error('自动查词需要完整的当前查词模型配置。');
   const batch={id:crypto.randomUUID(),ids:rows.map(r=>r.id),owner:account,used:0,autoQuery,lookupHash,paused:false};await change(account,data=>data.runs.push({id:batch.id,ids:batch.ids,autoQuery,used:0,createdAt:new Date().toISOString()}));run=batch;schedule();let offset=0;
-  const worker=async()=>{while(offset<rows.length&&!batch.paused&&account===owner()){const row=rows[offset++];try{await process(row,profile,batch)}catch(e){if(account!==owner())break;await rowUpdate(account,row.id,{state:'error',error:e.message}).catch(()=>{});if(/HTTP\s*(401|403|429)|未取得可读|限流|额度/.test(e.message))batch.paused=true}}};
-  try{await Promise.all([worker(),worker()])}finally{if(run===batch)run=null;if(account===owner()){for(const id of batch.ids)selected.delete(id);await change(account,data=>{const r=data.runs.find(r=>r.id===batch.id);if(r){r.finishedAt=new Date().toISOString();r.paused=batch.paused}}).catch(()=>{});await render();status(batch.paused?'已暂停，原件与成功结果保留。未开始项需手动继续。':'本批处理结束，已收集内容可进入学习；还有待处理原件时可再次开始下一批。')}}
+  const worker=async()=>{while(offset<rows.length&&!batch.paused&&account===owner()){const row=rows[offset++];try{await process(row,profile,batch)}catch(e){if(account!==owner())break;const live=(await read(account)).rows.find(r=>r.id===row.id);await rowUpdate(account,row.id,{state:live?.state==='complete'?'complete':'error',error:e.message}).catch(()=>{});if(/\b(401|403|429)\b|未取得可读|限流|额度|配额/.test(e.message))batch.paused=true}}};
+  try{await worker()}finally{if(run===batch)run=null;if(account===owner()){for(const id of batch.ids)selected.delete(id);await change(account,data=>{const r=data.runs.find(r=>r.id===batch.id);if(r){r.finishedAt=new Date().toISOString();r.paused=batch.paused}}).catch(()=>{});await render();status(batch.paused?'已暂停，原件与成功结果保留。未开始项需手动继续。':'本批处理结束，已收集内容可进入学习；还有待处理原件时可再次开始下一批。')}}
  }
  async function process(row,profile,batch){
   const account=batch.owner;let job=row.jobId&&(await SceneAITasks.list(account)).find(j=>j.id===row.jobId);
   if(row.state==='complete')return;
   if(!job?.result){
    if(job&&['running','queued'].includes(job.state))throw Error('此分析任务已在其他入口执行，完成后可复用结果。');
+   const input=job?.scene||row.scene;
+   if(job?.options?.useImage!==false)for(const ref of (input.media||[]).filter(v=>['image/png','image/jpeg','image/webp'].includes(v.mime)).slice(0,6)){
+    if(batch.paused||account!==owner())return;
+    if(!(await SceneData.getFile(ref.id))?.blob)await SceneMedia.resolve(ref,{refresh:true});
+   }
+   if(batch.paused||account!==owner())return;
    if(!job){job=await SceneAITasks.create(profile,row.scene,{capture:true,useImage:!!row.scene.media?.length,autoApply:false,batch:true});await rowUpdate(account,row.id,{jobId:job.id})}
-   await rowUpdate(account,row.id,{state:'running',error:''});await SceneAITasks.execute(job,profile,{resume:true,useCurrentProfile:true});job=(await SceneAITasks.list(account)).find(j=>j.id===job.id);
+   await rowUpdate(account,row.id,{state:'running',error:''});await SceneAITasks.execute(job,profile,{resume:true,useCurrentProfile:true,beforeRequest:async()=>{if(!await waitForBatchRequest(batch))throw Error('批次已暂停，尚未发送下一次模型请求。')}});job=(await SceneAITasks.list(account)).find(j=>j.id===job.id);
   }
   if(account!==owner())return;const result=job?.result;if(!result)throw Error('分析结果未保存，未收集场景。');await rowUpdate(account,row.id,{state:'collecting',error:''});
   const candidates=result.dialogues||[result],seen=new Set(),eligible=candidates.filter(v=>{const signature=JSON.stringify([v.quote,v.translation,v.speaker]);if(!v.quote?.trim()||v.complete===false||seen.has(signature))return false;seen.add(signature);return true}),outputs=[];
   if(!eligible.length){await rowUpdate(account,row.id,{state:candidates.length?'attention':'skipped',error:candidates.length?'句子不完整，原件和候选保留，可打开分析结果选择。':'',outputs:[]});return}
-  if(row.existingId){
-   const group=SceneUI.sceneGroups().find(g=>g.scene.groupId===row.existingId);if(!group)throw Error('原场景已移除，未重新创建。');
-   const current=group.scene,exact=eligible.find(v=>v.quote===current.quote),chosen=exact||eligible.length===1&&eligible[0];if(!chosen)throw Error('已有场景对应多句，未自动替换，请打开结果选择。');
-   const generated=job.bound?.scene||job.scene;const safe={...job,result:{...chosen,model:result.model,generatedAt:result.generatedAt},options:{autoApply:false},bound:{scene:generated}};
-   if(row.expected&&SceneUI.supplementVersion(row.existingId)!==row.expected)throw Error('场景已有人工修改，建议保留在原分析中。');
-   SceneUI.applySupplement([{id:row.existingId,expected:row.expected,patch:SceneAITasks.resultPatch(safe,current)}],account);outputs.push(row.existingId);
+  const existingId=row.existingId||job.bound?.groupId;
+  if(existingId||job.state==='reviewed'){
+   const group=SceneUI.sceneGroups().find(g=>g.scene.groupId===existingId);if(!group)throw Error('原场景已移除，未重新创建。');
+   const current=group.scene;
+   if(job.state!=='reviewed'&&(!result.generatedAt||current.aiAnalysis?.generatedAt!==result.generatedAt)){
+    const chosen=eligible.find(v=>v.quote===current.quote)||eligible.length===1&&eligible[0];if(!chosen)throw Error('已有场景对应多句，未自动替换，请打开结果选择。');
+    if(JSON.stringify(current.media?.map(v=>v.id)||[])!==JSON.stringify(job.scene.media?.map(v=>v.id)||[]))throw Error('场景素材已变更，未采用旧分析。');
+    const generated=job.bound?.scene||job.scene,expected=row.expected||job.bound?.expected;
+    const safe={...job,result:{...chosen,model:result.model,generatedAt:result.generatedAt},options:{autoApply:false},bound:{scene:generated}};
+    if(!expected||SceneUI.supplementVersion(existingId)!==expected)throw Error('场景已有人工修改，建议保留在原分析中。');
+    SceneUI.applySupplement([{id:existingId,expected,patch:SceneAITasks.resultPatch(safe,current)}],account);
+   }
+   outputs.push(existingId);
   }else{
    const now=new Date().toISOString(),records=eligible.map((value,i)=>{const patch=result.dialogues?ExerciseData.patch(result,value.id):{...value,aiAnalysis:{model:result.model,generatedAt:result.generatedAt}},id='batch-'+row.id+'-'+i;return SceneData.normalizeScene({...row.scene,...patch,id,groupId:id,createdAt:row.createdAt,updatedAt:now})});
    SceneUI.collectScenes(records,account);outputs.push(...records.map(s=>s.groupId));
@@ -110,6 +144,7 @@
      const signature=id+'\0'+normalizeSearch(target.phrase),stored=(await read(account)).rows.find(r=>r.id===row.id);if(stored?.submitted?.includes(signature))continue;
      const matches=getHistory().filter(v=>[v.query,historyDisplayTitle(v)].some(q=>normalizeSearch(q)===normalizeSearch(target.phrase)));if(matches.length>1){await rowUpdate(account,row.id,{error:'存在多个已有词条，请在场景中选择关联；其他项目继续。'});continue}
      if(batch.used>=20){await rowUpdate(account,row.id,{error:'本批20次查询预算已用完，其余学习重点保留。'});break}
+     if(!matches.length&&!await waitForBatchRequest(batch))return;
      const reserved=await change(account,data=>{const rowLive=data.rows.find(r=>r.id===row.id),r=data.runs.find(r=>r.id===batch.id);if(!rowLive||!r||rowLive.state==='archived')throw Error('处理记录已改变。');rowLive.submitted=rowLive.submitted||[];if(r.used>=20||rowLive.submitted.includes(signature))return false;rowLive.submitted.push(signature);r.used++;batch.used=r.used;return true});if(!reserved){await rowUpdate(account,row.id,{error:'本批查询预算已用完或此项已提交，其他学习重点保留。'});break}
      try{const accepted=await SceneUI.queueSceneQueries(id,[target.phrase],{direction:'',note:'批量素材学习，重点解释此语境。',processingLookupId:crypto.randomUUID(),processingOwner:account,processingProfileHash:batch.lookupHash,entryIds:matches.length===1?{[normalizeSearch(target.phrase)]:matches[0].id}:{}});if(accepted.failed.length)throw Error('查词未提交，场景已保留，可从场景重试。');await waitForQuery(account,id,target.phrase)}catch(error){batch.paused=true;throw error}
     }

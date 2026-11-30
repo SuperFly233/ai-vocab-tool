@@ -672,7 +672,7 @@
       link.href=url;link.download=name||ref.name;link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
     }catch(error){notify(error.message,'bad','素材下载')}
   }
-  async function syncScene(id,sceneId,announce=false,retry=announce){
+  async function syncScene(id,sceneId,announce=false,retry=announce,refs=null,checked=null){
     const scene=findScene(id,sceneId);if(!scene)return;
     if(!cloudUser){if(announce)notify('素材已在本机保存，登录后自动同步。','info','场景素材');return}
     const owner=cloudUser.id,key=syncKey(scene.id);
@@ -683,13 +683,22 @@
     };
     try{
       showError('');
-      for(const ref of SceneData.mediaReferences(scene)){
+      let firstError;
+      for(const ref of refs??SceneData.mediaReferences(scene)){
         if(cloudUser?.id!==owner)return;
-        await SceneMedia.upload(ref,()=>{},{retry});
+        try{
+          let upload=checked?.get(ref.id);
+          if(!upload){upload=SceneMedia.upload(ref,()=>{},{retry});checked?.set(ref.id,upload)}
+          await upload;
+        }catch(error){if(pauseMediaSync(error))throw error;firstError??=error}
       }
+      if(firstError)throw firstError;
       showError('');if(announce&&cloudUser?.id===owner)notify('场景素材已同步。','good','场景记忆');
     }
-    catch(error){showError(`素材同步失败：${error.message}`);if(announce)notify(error.message,'warn','素材尚未同步');else pushLog(error.message,'warn','素材尚未同步')}
+    catch(error){showError(`素材同步失败：${error.message}`);if(announce)notify(error.message,'warn','素材尚未同步');else pushLog(error.message,'warn','素材尚未同步');return error}
+  }
+  function pauseMediaSync(error){
+    return [401,403,405,429,507].includes(error?.status)||/read.only transaction|quota exceeded/i.test(error?.message||'');
   }
   let syncJob=null;
   const syncGroups=new Map();
@@ -700,18 +709,26 @@
     groupIds.forEach(id=>queued.set(id,retry||queued.get(id)||false));
     if(syncJob)return syncJob;
     syncJob=(async()=>{
-     while(queued.size&&cloudUser?.id===owner){
+     const checked=new Map();let paused=false;
+     while(!paused&&queued.size&&cloudUser?.id===owner){
       const allowed=new Map(queued);queued.clear();
       for(const [id,scene] of [...getHistory().flatMap(item=>scenes(item).map(scene=>[item.id,scene])),...library().map(scene=>['library',scene])]){
         if(!scene.media.length||cloudUser?.id!==owner||!allowed.has(scene.groupId))continue;
-        let pending=false;
+        const retry=allowed.get(scene.groupId),pending=[];
         for(const ref of SceneData.mediaReferences(scene)){
           const record=await SceneData.getFile(ref.id);
-          if(record?.blob&&!record.uploadedFor?.includes(owner))pending=true;
+          if(record?.blob&&(retry||!record.uploadedFor?.includes(owner)))pending.push(ref);
         }
-        if(pending)await syncScene(id,scene.id,false,allowed.get(scene.groupId));
+        if(pending.length&&pauseMediaSync(await syncScene(id,scene.id,false,retry,pending,retry?checked:null))){paused=true;break}
       }
      }
+     const result={verified:0,uploaded:0,failed:0,paused};
+     for(const entry of await Promise.allSettled(checked.values())){
+       if(entry.status==='rejected')result.failed++;
+       else if(entry.value==='uploaded')result.uploaded++;
+       else if(entry.value==='verified')result.verified++;
+     }
+     return result;
     })().catch(error=>pushLog(error.message,'warn','素材同步')).finally(()=>{
       syncGroups.delete(owner);syncJob=null;
       const next=syncGroups.get(cloudUser?.id);

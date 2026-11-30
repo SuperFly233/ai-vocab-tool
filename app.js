@@ -191,12 +191,13 @@ const ABOUT_RELEASE_LIMIT=3;
 const HISTORY_NORMALIZED=Symbol('historyNormalized');
 const APP_INFO={
   name:'Lexi酱',
-  version:'0.49.2',
+  version:'0.49.3',
   releaseDate:'2026-11-30',
   site:'https://ai-vocab-tool.pages.dev',
   repo:'https://github.com/SuperFly233/ai-vocab-tool',
 };
 const CHANGELOG=[
+  {version:'0.49.3',date:'2026-11-30',title:'场景缺件补传与积压恢复',items:['手动同步会核对本机原件的云端完成标记，缺件时补传。','素材批处理逐项执行，模型请求间隔至少 8 秒，保留已有分析与已收集场景。']},
   {version:'0.49.2',date:'2026-11-30',title:'跨设备同步冲突保护',items:['云端检查历史、场景、设置及删除标记的版本，再一起提交。','另一台设备已提交时，重新读取并合并，最多重试两次。旧页面需刷新后才能写入云端。']},
   {version:'0.49.1',date:'2026-11-29',title:'立即同步与同步诊断',items:['三处立即同步使用同一双向合并流程，包括没有本机待上传内容时。','账号页可核对云端读回、本机落盘和场景素材状态，导出诊断不包含学习内容或凭据。']},
   {version:'0.49.0',date:'2026-11-25',title:'苹果图片导入与同步恢复',items:['支持拖入和选取 HEIC、HEIF 与 AVIF，设备上转换后可预览和识别。','本地空间不足时尝试无损压缩历史与设置，云同步先合并两端记录。批量收集的场景图片进入上传队列。']},
@@ -2916,8 +2917,11 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
       const groups=SceneUI.sceneGroups();
       if(report)report.media='正在检查';
       const runMedia=async()=>{
-        await SceneUI.syncPending(groups.map(group=>group.scene.groupId),{retry:true});
-        if(report&&cloudUser?.id===owner)report.media=await syncReportMedia(groups,owner);
+        const repair=await SceneUI.syncPending(groups.map(group=>group.scene.groupId),{retry:true});
+        if(report&&cloudUser?.id===owner){
+          const inventory=await syncReportMedia(groups,owner);
+          report.media=typeof inventory==='object'&&repair?{...inventory,repair}:inventory;
+        }
       };
       runMedia().catch(()=>{if(report)report.media='无法读取本机素材状态'});
     }

@@ -55,7 +55,7 @@
    await update(account,id,{state:'reviewed',saveError:'',autoSaved:true,undo:{id:job.bound.groupId,expected:SceneUI.supplementVersion(job.bound.groupId),patch:before}});
   }catch(error){await update(account,id,{saveError:error.message}).catch(()=>{})}finally{applying.delete(key)}
  }
- async function execute(job,profile,{resume=false,useCurrentProfile=false}={}){
+ async function execute(job,profile,{resume=false,useCurrentProfile=false,beforeRequest}={}){
   if(active.has(job.id))return active.get(job.id);
   const controller=new AbortController();controllers.set(job.id,controller);
   const work=async()=>{
@@ -78,7 +78,11 @@
     const captureProfile=account+':'+profileHash;
     if(resume&&job.options?.capture)blockedCaptureProfiles.delete(captureProfile);
     if(job.options?.capture&&blockedCaptureProfiles.has(captureProfile))throw Error('该模型因权限或限流响应已暂停本批分析；截图已保留，请检查后手动重试。');
-    const result=await SceneAIClient.analyze(profile,job.scene,{...job.options,signal:controller.signal});
+    const gate=beforeRequest?async()=>{
+     await beforeRequest();
+     if(account!==owner()||await fingerprint(getSettings().apiProfiles.find(v=>v.id===profile.id))!==profileHash||account!==owner())throw Error('账号或模型配置已变化，未发送旧任务。');
+    }:undefined;
+    const result=await SceneAIClient.analyze(profile,job.scene,{...job.options,signal:controller.signal,beforeRequest:gate});
     if(controller.signal.aborted||account!==owner())throw Error('分析已停止，原件和记录保留。');
     if(await fingerprint(getSettings().apiProfiles.find(v=>v.id===profile.id))!==profileHash)throw Error('模型配置已变化，旧响应未采用。');
     try{await update(account,job.id,{result,state:'check',error:'',saveError:''})}catch(error){const current=(await list(account)).find(j=>j.id===job.id);if(!current)throw Error('分析记录已删除，结果未采用。');emergency.set(job.id,{...current,result,state:'check',error:'分析已返回，但本机写入失败。请导出记录，不要刷新。'});signal(account);return result}

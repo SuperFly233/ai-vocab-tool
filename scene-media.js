@@ -9,8 +9,7 @@
     try{
       const response=await fetch('/api/media-v2',{method:'POST',signal:controller.signal,headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify({action,...payload})});
       const data=await response.json().catch(()=>({}));
-      if(response.status===405)throw new Error('云端素材同步暂时暂停，本机原件保留，请稍后手动重试。');
-      if(!response.ok)throw new Error(data.error||`素材同步失败：HTTP ${response.status}`);
+      if(!response.ok)throw Object.assign(new Error(response.status===405?'云端素材同步暂时暂停，本机原件保留，请稍后手动重试。':data.error||`素材同步失败：HTTP ${response.status}`),{status:response.status});
       return data;
     }catch(error){if(controller.signal.aborted)throw new Error('素材同步超时，本机原文件未受影响，可以重试。');throw error}
     finally{clearTimeout(timer)}
@@ -28,13 +27,14 @@
     if(failures.has(failureKey))throw failures.get(failureKey);
     const work=(async()=>{
       const record=await SceneData.getFile(ref.id);
-      if(record?.uploadedFor?.includes(owner))return;
+      if(record?.uploadedFor?.includes(owner)&&!retry)return;
       const info=await request('manifest',{id:ref.id},owner);
-      if(info.manifest&&(info.manifest.size!==ref.size||info.manifest.mime!==ref.mime))throw new Error('云端素材元信息不一致，已停止同步。');
+      const count=Math.ceil(ref.size/SIZE);
+      if(info.manifest&&(info.manifest.size!==ref.size||info.manifest.mime!==ref.mime||info.manifest.chunks!==count))throw new Error('云端素材元信息不一致，已停止同步。');
       if(info.manifest&&!record?.blob)return;
       if(!record?.blob)throw new Error('本机缺少原始素材，无法上传。');
       if(!info.manifest){
-        const count=Math.ceil(ref.size/SIZE);
+        if(retry)await verify(ref,record.blob);
         for(let index=0;index<count;index+=2){
           if(cloudUser?.id!==owner)throw new Error('账号已切换，素材同步已停止。');
           const chunks=[];
@@ -43,7 +43,10 @@
         }
         await request('complete',ref,owner);
       }
-      await SceneData.putRecord(ref.id,{...record,uploadedFor:[...new Set([...(record.uploadedFor||[]),owner])]});
+      if(cloudUser?.id!==owner)throw new Error('账号已切换，素材同步已停止。');
+      failures.delete(`download:${key}`);
+      if(!record.uploadedFor?.includes(owner))await SceneData.putRecord(ref.id,{...record,uploadedFor:[...new Set([...(record.uploadedFor||[]),owner])]});
+      return info.manifest?'verified':'uploaded';
     })();
     uploading.set(key,work);
     try{return await work}catch(error){failures.set(failureKey,error);throw error}finally{uploading.delete(key)}
