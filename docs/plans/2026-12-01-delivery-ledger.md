@@ -4,7 +4,7 @@ Baseline: v0.49.5. Subsequent numbers are assigned by accepted scope, not by old
 
 | Workstream | Status | Evidence and next acceptance |
 | --- | --- | --- |
-| Batch intake to learning | v0.50.0 candidate | Use the continuous processing browser suite and real-channel smoke test; do not count deployment before production verification. |
+| Batch intake to learning | v0.50.0 released | Browser and real-channel evidence below. Physical iPhone/iPad photo-picker and the user's original backlog remain unverified. |
 | Legacy history, settings and sync outbox | Partial | Quota recovery, diagnostics and guarded server writes shipped in v0.49.0-v0.49.3. Complete transactional per-account migration and exact read-back before removing legacy copies. |
 | Cross-device scene and media sync | Pending physical verification | Prior audit restored one exact asset and left 37 without sufficient cloud bytes. Recount before calling them still missing, recover from source devices, then compare redacted iPhone/iPad/Mac diagnostics. Never clear site data as a repair. |
 | Contextual review | Local FSRS released | v0.47 and the independent learning page are live. Cloud state/event sync is gated; prove safe migration, offline replay, concurrent scoring and protected Undo before enabling it. |
@@ -25,3 +25,9 @@ Baseline: v0.49.5. Subsequent numbers are assigned by accepted scope, not by old
 ## Reusable gate
 
 For meaningful UX changes: generate and inspect a reference, document decisions, implement, preview independently, compare real screenshots at five breakpoints in both themes, then verify storage and failure scenarios. Keep synthetic workflow, real provider quality, and physical-device verification separate. Deploy to Cloudflare only after applicable gates pass. Record runtime commit, immutable preview and production URL, auth, asset hashes and rollback target. Do not push unrelated accumulated commits merely to publish one change.
+
+## Release evidence, 2026-12-02
+
+- Runtime `cc41dcc`. [Accepted preview](https://52fb5f35.ai-vocab-tool.pages.dev) and [immutable production](https://2fdfd3c2.ai-vocab-tool.pages.dev) both matched the frozen build. The [canonical site](https://ai-vocab-tool.pages.dev/processing) serves v0.50.0, all 207 public resources matched SHA-256, and anonymous sync, Anki, source and media-v2 requests returned 401. Legacy media remains 405. Rollback target: [v0.49.5](https://d88f0648.ai-vocab-tool.pages.dev); keep the database write guard in place.
+- Verified 101-file folder intake, authorization capped at 100, 20/21 group transition, partial import protection, ambiguous OCR, 30-second cooldown, explicit restart and learnable output. Inspected [mobile](../reports/v0500-mobile.png) and [desktop](../reports/v0500-desktop.png) screenshots. Slow recovery, interrupted lookup recovery, lookup task data and shared control-motion checks passed.
+- Two real requests on the existing Black and White multi-device gateway (synthetic capability probe and one synthetic bilingual screenshot) returned 200; the recognized dialogue saved and appeared in the isolated study selector. User materials and production learning records were not used. No database migration or Bridge replacement.
