@@ -19,17 +19,20 @@
  }
  async function hasValidation(profile){try{return Date.now()-(validated.get(await fingerprint(profile))||0)<3600000}catch{return false}}
  async function probe(profile,{signal,beforeRequest}={}){const key=await fingerprint(profile),code=String(100000+crypto.getRandomValues(new Uint32Array(1))[0]%900000),canvas=document.createElement('canvas');canvas.width=480;canvas.height=160;const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,480,160);ctx.fillStyle='#111';ctx.font='bold 64px monospace';ctx.fillText(code,45,105);
-  const reply=await send(profile,[{type:'text',text:'Read only the digits in the image. Return digits only.'},{type:'image_url',image_url:{url:canvas.toDataURL('image/png')}}],signal,beforeRequest);
+  const reply=await send(profile,[{type:'text',text:'Read only the digits in the image. Return digits only.'},{type:'image_url',image_url:{url:canvas.toDataURL('image/png')}}],signal,beforeRequest&&(()=>beforeRequest('probe')));
   if(reply.replace(/\s+/g,'')!==code){validated.delete(key);throw Error('图片能力验证失败；没有准确读出合成图片，请检查此通道的图片支持。')}
   if(signal?.aborted)throw Error('验证已取消。');validated.set(key,Date.now());return true;
  }
  async function image(ref){const record=await SceneData.getFile(ref.id);if(!record?.blob)throw Error('本机原素材缺失，请重新添加；不会替换原件。');if(!['image/png','image/jpeg','image/webp'].includes(ref.mime))throw Error('此阶段只分析 PNG、JPEG、WebP；GIF和视频原件保留，不伪装成完整识别。');
   const bitmap=await createImageBitmap(record.blob);try{if(bitmap.width*bitmap.height>24000000)throw Error('图片超过2400万像素，请先缩小。');const factor=Math.min(1,2048/Math.max(bitmap.width,bitmap.height)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(bitmap.width*factor));canvas.height=Math.max(1,Math.round(bitmap.height*factor));const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);const value=canvas.toDataURL('image/jpeg',.86);if(value.length>2000000)throw Error('识别副本过大，请先缩小；原件保留。');return value}finally{bitmap.close()}
  }
- async function analyze(profile,scene,{signal,targets='',useImage=true,entries=[],capture=false,multi=false,point=null,manual=false,beforeRequest}={}){
+ async function analyze(profile,scene,{signal,targets='',useImage=true,entries=[],capture=false,multi=false,point=null,manual=false,beforeRequest,verifiedAt=0,onVerified}={}){
   const pictures=useImage?(scene.media||[]).filter(v=>['image/png','image/jpeg','image/webp'].includes(v.mime)):[];
   if(!pictures.length&&!scene.quote&&!scene.translation)throw Error('缺少可分析的原句或静态图片。');
-  if(pictures.length&&!await hasValidation(profile))await probe(profile,{signal,beforeRequest});
+  if(pictures.length&&!await hasValidation(profile)&&!(verifiedAt>0&&Date.now()>=verifiedAt&&Date.now()-verifiedAt<3600000)){
+   await probe(profile,{signal,beforeRequest});
+   if(onVerified)await onVerified(Date.now());
+  }
   try{await root.SourceDirectory?.ensure()}catch{}
   const directory=root.SourceDirectory?.prompt(scene)||[];
   const commonWorks=getSettings().sceneAI?.commonWorks||[];if(!Array.isArray(commonWorks)||commonWorks.length>20||commonWorks.some(v=>typeof v!=='string'||v.length>100))throw Error('常见作品配置无效，请重新配置；没有发送请求。');

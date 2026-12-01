@@ -117,6 +117,8 @@ for (const [from,to] of [
   ['fflate/LICENSE','vendor/fflate.LICENSE'],
   ['heic-to/dist/csp/heic-to.js','vendor/heic-to-1.5.2.js'],
   ['heic-to/LICENSE','vendor/heic-to.LICENSE'],
+  ['exifr/dist/lite.esm.js','vendor/exifr-7.1.3.js'],
+  ['exifr/LICENSE','vendor/exifr.LICENSE'],
 ]) await copyFile(join(root,'node_modules',from),join(dist,to));
 
 const retiredLucideTarget=join(dist,'vendor','lucide.min.js');

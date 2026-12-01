@@ -35,7 +35,7 @@
       ...(text(request.sceneGroupId)?{sceneGroupId:text(request.sceneGroupId)}:{}),
       ...(text(request.batchId)?{batchId:text(request.batchId)}:{}),
       ...(text(request.exerciseLookupId)?{exerciseLookupId:text(request.exerciseLookupId),exerciseOwner:text(request.exerciseOwner)}:{}),
-      ...(text(request.processingLookupId)?{processingLookupId:text(request.processingLookupId),processingOwner:text(request.processingOwner),processingProfileHash:text(request.processingProfileHash)}:{}),
+      ...(text(request.processingLookupId)?{processingLookupId:text(request.processingLookupId),processingOwner:text(request.processingOwner),processingProfileHash:text(request.processingProfileHash),processingPlanId:text(request.processingPlanId)}:{}),
     };
     normalized.signature=requestSignature(normalized);
     return normalized;

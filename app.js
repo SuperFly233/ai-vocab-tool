@@ -191,12 +191,13 @@ const ABOUT_RELEASE_LIMIT=3;
 const HISTORY_NORMALIZED=Symbol('historyNormalized');
 const APP_INFO={
   name:'Lexi酱',
-  version:'0.49.5',
-  releaseDate:'2026-11-30',
+  version:'0.50.0',
+  releaseDate:'2026-12-01',
   site:'https://ai-vocab-tool.pages.dev',
   repo:'https://github.com/SuperFly233/ai-vocab-tool',
 };
 const CHANGELOG=[
+  {version:'0.50.0',date:'2026-12-01',title:'批量素材到学习',items:['支持文件夹导入和最多 100 条的连续批次。旧分析可并入，已生成的结果不重跑。','批次在本机保存请求额度与进度；重开后可手动继续。来源不明不会自动查词。']},
   {version:'0.49.5',date:'2026-11-30',title:'素材批次进度',items:['三个列表上方统一显示当前批次处理进度，以及等待、请求、保存和暂停状态。','慢速模式明确显示本批不自动查词，不再把查词额度显示在进度旁。']},
   {version:'0.49.4',date:'2026-11-30',title:'积压慢速补处理',items:['自动选取最多 20 条未完成的过往分析，直接复用已有结果。','两次模型请求至少间隔 30 秒，刷新也保留冷却时间。遇限流暂停，不自动查词。']},
   {version:'0.49.3',date:'2026-11-30',title:'场景缺件补传与积压恢复',items:['手动同步会核对本机原件的云端完成标记，缺件时补传。','素材批处理逐项执行，模型请求间隔至少 8 秒，保留已有分析与已收集场景。']},
@@ -4580,7 +4581,7 @@ async function resumeQueuedLookup(id){
   const request=lookupQueue.find(v=>v.id===id&&v.processingLookupId&&v.processingOwner===(cloudUser?.id||'local'));if(!request)return;
   if(!await askConfirm('上次查询是否完成未知，恢复可能再次计费。确认继续这一项？','恢复查词'))return;
   if(!lookupQueue.includes(request)||request.processingOwner!==(cloudUser?.id||'local'))return;
-  request.recovered=false;persistLookupTasks();processNextLookup();
+  request.recovered=false;delete request.processingPlanId;persistLookupTasks();processNextLookup();
 }
 function applyLookupRequestToEditor(request){
   if(!request)return;
@@ -4591,8 +4592,8 @@ function applyLookupRequestToEditor(request){
   renderLookupFolderPicker();
   updateEditorState();
 }
-async function performLookup({query,existingId=null,sourceItem=null,direction=null,note=null,userNote,folderIds=[],recovered=false,sceneGroupId='',batchId='',exerciseLookupId='',exerciseOwner='',processingLookupId='',processingOwner='',processingProfileHash=''}){
-  const request={query,existingId,sourceItem,direction,note,...(typeof userNote==='string'?{userNote}:{}),folderIds:normalizeSelectableFolderIds(folderIds),recovered,sceneGroupId,batchId,exerciseLookupId,exerciseOwner,processingLookupId,processingOwner,processingProfileHash};
+async function performLookup({query,existingId=null,sourceItem=null,direction=null,note=null,userNote,folderIds=[],recovered=false,sceneGroupId='',batchId='',exerciseLookupId='',exerciseOwner='',processingLookupId='',processingOwner='',processingProfileHash='',processingPlanId=''}){
+  const request={query,existingId,sourceItem,direction,note,...(typeof userNote==='string'?{userNote}:{}),folderIds:normalizeSelectableFolderIds(folderIds),recovered,sceneGroupId,batchId,exerciseLookupId,exerciseOwner,processingLookupId,processingOwner,processingProfileHash,processingPlanId};
   const settings=currentApiSettings();
   lookupBusy=true;
   globalThis.SceneUI?.taskResult(request,'running');
@@ -4615,9 +4616,19 @@ async function performLookup({query,existingId=null,sourceItem=null,direction=nu
     model:hasLocalEndpoint?settings.model:'',
     systemPrompt:settings.modelPrompt||'',
   };
+  let attempted=false;
   try{
-    if(processingLookupId){const current=currentApiSettings(),hash=await SceneAITasks.fingerprint({id:current.activeApiProfileId,...current});if(processingOwner!==(cloudUser?.id||'local')||hash!==processingProfileHash)throw Error('批量查词的账号或模型配置已变化，未发送旧任务。');}
-    const {result:data}=await fetchLookupWithRetry({query,payload,hasLocalEndpoint,runId});
+    if(processingLookupId){
+      if(processingPlanId){
+        if(!globalThis.ProcessingPage)throw Error('连续批次未就绪，未发送查词请求。');
+        await ProcessingPage.beforeLookup(processingLookupId,processingPlanId);
+      }
+      const current=currentApiSettings(),hash=await SceneAITasks.fingerprint({id:current.activeApiProfileId,...current});
+      if(processingOwner!==(cloudUser?.id||'local')||hash!==processingProfileHash)throw Error('批量查词的账号或模型配置已变化，未发送旧任务。');
+    }
+    if(isStaleLookup(runId,query)||processingLookupId&&processingOwner!==(cloudUser?.id||'local'))return;
+    attempted=true;
+    const {result:data}=await fetchLookupWithRetry({query,payload,hasLocalEndpoint,runId,maxAttempts:processingLookupId?1:LOOKUP_MAX_ATTEMPTS});
     if(isStaleLookup(runId,query))return;
     globalThis.RequestUI?.mark('validate');
     const {item:saved,persisted}=saveLookupResult({query,result:data,existingId,sourceItem,modelInfo,folderIds:request.folderIds,lookupSignature:activeLookupSignature});
@@ -4631,6 +4642,10 @@ async function performLookup({query,existingId=null,sourceItem=null,direction=nu
     else if(!persisted)notify('模型结果已生成并保留在当前页面，但没有写入历史。请先用结果区的保存按钮导出 JSON。','warn','结果尚未保存',false);
   }catch(error){
     if(isStaleLookup(runId,query))return;
+    if(attempted&&processingLookupId&&!error.status&&processingOwner===(cloudUser?.id||'local')&&!lookupQueue.some(item=>item.processingLookupId===processingLookupId)){
+      const pending=activeLookupRequest;
+      if(pending)lookupQueue.unshift({...pending,id:++lookupQueueId,recovered:true});
+    }
     renderLookupError(query,error);
     globalThis.SceneUI?.taskResult(request,'error',error.message);
     globalThis.RequestUI?.finish(false);
@@ -4647,9 +4662,9 @@ async function performLookup({query,existingId=null,sourceItem=null,direction=nu
     }
   }
 }
-async function fetchLookupWithRetry({query,payload,hasLocalEndpoint,runId}){
+async function fetchLookupWithRetry({query,payload,hasLocalEndpoint,runId,maxAttempts=LOOKUP_MAX_ATTEMPTS}){
   let lastError=null;
-  for(let attempt=1;attempt<=LOOKUP_MAX_ATTEMPTS;attempt+=1){
+  for(let attempt=1;attempt<=maxAttempts;attempt+=1){
     const timing=streamTiming('lookup');
     try{
       globalThis.RequestUI?.mark('request');
@@ -4674,8 +4689,8 @@ async function fetchLookupWithRetry({query,payload,hasLocalEndpoint,runId}){
     }catch(error){
       lastError=normalizeLookupError(error);
       if(isStaleLookup(runId,query))throw lastError;
-      if(attempt<LOOKUP_MAX_ATTEMPTS&&isRetryableLookupError(lastError)){
-        renderLookupRetry(query,lastError,attempt+1,LOOKUP_MAX_ATTEMPTS);
+      if(attempt<maxAttempts&&isRetryableLookupError(lastError)){
+        renderLookupRetry(query,lastError,attempt+1,maxAttempts);
         globalThis.RequestUI?.mark('retry');
         notify(`查询遇到可恢复错误，准备第 ${attempt+1} 次尝试。`,'info','自动重试');
         await sleep(900+attempt*450);

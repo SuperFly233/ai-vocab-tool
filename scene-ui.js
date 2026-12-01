@@ -800,7 +800,7 @@
     const byOrigin=findHistoryByQuery(query);if(byOrigin)return byOrigin;
     const titles=getHistory().filter(item=>normalizeSearch(historyDisplayTitle(item))===key);return titles.length===1?titles[0]:null;
   }
-  async function queueSceneQueries(groupId,queries,{forceQueries=[],entryIds={},direction,note='',exerciseLookupIds={},exerciseOwner='',processingLookupId='',processingOwner='',processingProfileHash=''}={}){
+  async function queueSceneQueries(groupId,queries,{forceQueries=[],entryIds={},direction,note='',exerciseLookupIds={},exerciseOwner='',processingLookupId='',processingOwner='',processingProfileHash='',processingPlanId=''}={}){
     const owner=cloudUser?.id||'local';
     const group=sceneGroups().find(row=>row.scene.groupId===groupId);if(!group)throw new Error('场景已不存在。');
     const {scene}=group;saveLibrary(scene);
@@ -809,7 +809,7 @@
       if(owner!==(cloudUser?.id||'local'))throw new Error('账号已切换，未继续提交场景任务。');
       try{
       const request={query,sceneGroupId:groupId,direction:direction??els.direction.value,userNote:note,note:[note,scene.quote?`场景原句：${scene.quote}\n解释「${query}」在该场景中的含义，并保留必要的其他常见用法。`:''].filter(Boolean).join('\n'),folderIds:lookupFolderIds,...(exerciseLookupIds[normalizeSearch(query)]?{exerciseLookupId:exerciseLookupIds[normalizeSearch(query)],exerciseOwner}:{})};
-      if(processingLookupId)Object.assign(request,{processingLookupId,processingOwner,processingProfileHash});
+      if(processingLookupId)Object.assign(request,{processingLookupId,processingOwner,processingProfileHash,processingPlanId});
       const existing=findExisting(query,entryIds[normalizeSearch(query)]);
 if(existing&&!forceQueries.some(value=>normalizeSearch(value)===normalizeSearch(query))){const linked=await attachPending(existing.id,query,groupId);if(owner!==(cloudUser?.id||'local'))throw new Error('账号已切换，未更新任务状态。');taskResult({...request,entryId:existing.id},linked?'complete':'error',linked?'':'场景关联尚未完成');(linked?accepted:failed).push(query);continue}
       if(existing)request.existingId=existing.id;
