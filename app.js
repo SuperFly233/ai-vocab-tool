@@ -191,12 +191,13 @@ const ABOUT_RELEASE_LIMIT=3;
 const HISTORY_NORMALIZED=Symbol('historyNormalized');
 const APP_INFO={
   name:'Lexi酱',
-  version:'0.50.0',
+  version:'0.51.0',
   releaseDate:'2026-12-01',
   site:'https://ai-vocab-tool.pages.dev',
   repo:'https://github.com/SuperFly233/ai-vocab-tool',
 };
 const CHANGELOG=[
+  {version:'0.51.0',date:'2026-12-03',title:'素材待办与同步恢复',items:['素材按待开始、处理中、待修复和待核对分组。核对完成只移出待办，保留场景和原件。','同步合并遇到浏览器配额时可保留历史恢复包；手动同步可补传缺失的素材分片。','可核对并保留账号级迁移副本。日常存储未切换，云复习暂未开启。']},
   {version:'0.50.0',date:'2026-12-01',title:'批量素材到学习',items:['支持文件夹导入和最多 100 条的连续批次。旧分析可并入，已生成的结果不重跑。','批次在本机保存请求额度与进度；重开后可手动继续。来源不明不会自动查词。']},
   {version:'0.49.5',date:'2026-11-30',title:'素材批次进度',items:['三个列表上方统一显示当前批次处理进度，以及等待、请求、保存和暂停状态。','慢速模式明确显示本批不自动查词，不再把查词额度显示在进度旁。']},
   {version:'0.49.4',date:'2026-11-30',title:'积压慢速补处理',items:['自动选取最多 20 条未完成的过往分析，直接复用已有结果。','两次模型请求至少间隔 30 秒，刷新也保留冷却时间。遇限流暂停，不自动查词。']},

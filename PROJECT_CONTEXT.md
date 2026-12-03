@@ -1,6 +1,8 @@
 # Project Context
 
-Last updated: 2026-12-02
+Last updated: 2026-12-03
+
+- v0.51.0 release scope: state-based material processing, history recovery packs, explicit local migration checkpoints, and repair of missing media chunks. Primary storage cutover and cloud FSRS stay disabled. See the December delivery ledger for final production verification.
 
 - v0.50.0 released: runtime `cc41dcc`, Cloudflare production `2fdfd3c2`, preview `52fb5f35`, rollback `d88f0648`. Both release targets passed all 207 SHA-256 resource checks and anonymous API guards. Continuous intake, a 101-file folder fixture, 100-item authorization, group crossing, uncertain-request recovery, conflict preservation and study enrollment were checked. Two real synthetic gateway requests returned HTTP 200 and completed OCR, isolated scene save and visible study selection. No personal backlog or production learning rows were used. Follow the December delivery ledger for verification boundaries and remaining work.
 
