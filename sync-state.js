@@ -18,10 +18,12 @@
 
   function createDirtyState(){
     const versions=new Map();
+    const generations=new Map();
 
     function mark(key){
       if(!key)return 0;
-      const version=(versions.get(key)||0)+1;
+      const version=(generations.get(key)||0)+1;
+      generations.set(key,version);
       versions.set(key,version);
       return version;
     }

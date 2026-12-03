@@ -166,6 +166,20 @@
       node.onclose=()=>{const result=node.returnValue==='discard';node.remove();resolve(result)};document.body.append(node);node.showModal();
     });
   }
+  function confirmAction(message,title,accept){
+    return new Promise(resolve=>{
+      const node=document.createElement('dialog');
+      node.className='scene-study-dialog draft-confirm';
+      node.innerHTML='<header><h2></h2></header><div class="scene-dialog-body"><p></p><footer><button type="button" class="plain-btn" data-cancel>取消</button><button type="button" class="plain-btn primary-btn" data-apply></button></footer></div>';
+      node.querySelector('h2').textContent=title;
+      node.querySelector('p').textContent=message;
+      node.querySelector('[data-cancel]').onclick=()=>node.close();
+      const button=node.querySelector('[data-apply]');
+      button.textContent=accept;button.onclick=()=>node.close('confirmed');
+      node.onclose=()=>{node.remove();resolve(node.returnValue==='confirmed')};
+      document.body.append(node);node.showModal();
+    });
+  }
   function guardDialog(node,{getState,restore,canRestore=()=>true,initialState=getState(),beforeDismiss=()=>{}}){
     const baseline=JSON.stringify(initialState),account=cloudUser?.id||'local';let closing=false;
     node.requestClose=async()=>{
@@ -186,7 +200,7 @@
     node.querySelector('header button')?.addEventListener('click',event=>{event.stopImmediatePropagation();node.requestClose()},true);
     dialogDismissers.set(node,node.requestClose);
   }
-  globalThis.UIOverlays={raiseNotifications,guardDialog,confirmDiscard,topDialog,hideFieldHint};
+  globalThis.UIOverlays={raiseNotifications,guardDialog,confirmDiscard,confirmAction,topDialog,hideFieldHint};
   document.addEventListener('close',event=>{
     if(event.target.tagName==='DIALOG'&&event.target.contains(notifications)){document.body.append(notifications);raiseNotifications()}
   },true);

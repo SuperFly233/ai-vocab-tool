@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "check:processing-status": "node scripts/check-processing-status.cjs",
     "check:continuous-processing": "node scripts/check-continuous-processing.cjs",
     "check:batch-study": "node --check processing-page.js && node --check study-ledger.js && node --check study-page.js && node scripts/check-batch-study.cjs && node scripts/check-processing-recovery.cjs",
     "check:dialogue-rounds": "node scripts/check-exercise-data.cjs && node scripts/check-dialogue-rounds.cjs && node scripts/check-dialogue-background.cjs && node scripts/check-round-lookup-isolation.cjs",
@@ -90,6 +91,8 @@
     "check:icons": "node scripts/build-icons.js --check",
     "check:lookup": "node scripts/check-lookup-tasks.js",
     "check:sync": "node scripts/check-sync-state.js",
+    "check:sync-recovery": "node scripts/check-sync-recovery.cjs",
+    "check:account-migration": "node scripts/check-account-migration.cjs",
     "check:sync-api": "node scripts/check-sync-api.js",
     "check": "node --check app.js && node --check history-data.js && node --check settings-data.js && node --check storage-state.js && node --check lookup-tasks.js && node --check sync-state.js && node --check api/analyze.js && node --check api/followup.js && node --check api/models.js && node --check api/sync.js && node --check api/test-profile.js && node --check functions/_utils/vercel-adapter.js && npm run check:icons && npm run check:contracts && npm run check:history && npm run check:settings && npm run check:settings-app && npm run check:storage && npm run check:lookup && npm run check:sync && npm run check:sync-api"
   },

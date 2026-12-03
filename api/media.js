@@ -23,13 +23,24 @@ export default async function handler(request,response){
     const prefix=`ai_vocab_tool_media_${id}`;
     const own=`user_id=eq.${encodeURIComponent(user.id)}`;
     const get=keys=>call(`/rest/v1/study_store?select=key,value&${own}&key=in.(${keys.map(value=>encodeURIComponent(`"${value}"`)).join(',')})`);
+    async function missingChunks(count){
+      const keys=Array.from({length:count},(_,index)=>`${prefix}_${index}`);
+      const rows=await call(`/rest/v1/study_store?select=key&${own}&key=in.(${keys.map(value=>encodeURIComponent(`"${value}"`)).join(',')})`);
+      if(!Array.isArray(rows))throw fail(502,'云端分片检查未返回有效结果。');
+      const present=new Set(rows.map(row=>row.key));
+      return keys.flatMap((key,index)=>present.has(key)?[]:[index]);
+    }
     const put=rows=>call('/rest/v1/study_store?on_conflict=user_id,key',{
       method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},
       body:JSON.stringify(rows.map(row=>({...row,user_id:user.id}))),
     });
     if(payload.action==='manifest'){
       const rows=await get([`${prefix}_manifest`]);
-      response.status(200).json({manifest:rows?.[0]?.value||null});return;
+      const manifest=rows?.[0]?.value||null;
+      if(payload.checkChunks!==true||!manifest){response.status(200).json({manifest});return}
+      const {size,mime,chunks}=manifest;
+      if(!Number.isInteger(size)||size<=0||size>MAX_SIZE||!TYPES.has(mime)||chunks!==Math.ceil(size/CHUNK_SIZE))throw fail(409,'云端素材清单格式不一致，未补传。');
+      response.status(200).json({manifest,missing:await missingChunks(chunks)});return;
     }
     if(payload.action==='get'){
       const indexes=payload.indexes;
@@ -51,10 +62,7 @@ export default async function handler(request,response){
       await put(rows);response.status(200).json({count:rows.length});return;
     }
     if(payload.action==='complete'){
-      // Only publish the manifest when every expected chunk exists.
-      const indexes=Array.from({length:count},(_,index)=>`${prefix}_${index}`);
-      const rows=await call(`/rest/v1/study_store?select=key&${own}&key=in.(${indexes.map(value=>encodeURIComponent(`"${value}"`)).join(',')})`);
-      if(rows?.length!==count)throw fail(409,'素材尚未上传完整，请重试。');
+      if((await missingChunks(count)).length)throw fail(409,'素材尚未上传完整，请重试。');
       await put([{key:`${prefix}_manifest`,value:{version:1,id,size:payload.size,mime:payload.mime,chunks:count}}]);
       response.status(200).json({complete:true});return;
     }

@@ -698,7 +698,7 @@
     catch(error){showError(`素材同步失败：${error.message}`);if(announce)notify(error.message,'warn','素材尚未同步');else pushLog(error.message,'warn','素材尚未同步');return error}
   }
   function pauseMediaSync(error){
-    return [401,403,405,429,507].includes(error?.status)||/read.only transaction|quota exceeded/i.test(error?.message||'');
+    return error?.code==='LEGACY_OWNER_MISMATCH'||[401,403,405,429,507].includes(error?.status)||/read.only transaction|quota exceeded/i.test(error?.message||'');
   }
   let syncJob=null;
   const syncGroups=new Map();

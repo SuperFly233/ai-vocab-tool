@@ -1745,9 +1745,10 @@ function getHistory(){
   historyReadCache={historyRaw,tombstoneRaw,value};
   return value;
 }
-function setHistory(items,{revive=false,deletedItems=[]}={}){
+function setHistory(items,{revive=false,deletedItems=[],incomingTombstones=[]}={}){
   const normalizedItems=normalizeHistoryItems(items);
   let tombstones=getHistoryTombstones();
+  if(incomingTombstones.length)tombstones=HistoryData.normalizeTombstones(tombstones,incomingTombstones);
   const deletionEntries=normalizeHistoryItems(deletedItems)
     .map(item=>({key:historyIdentityKey(item),deletedAt:new Date().toISOString()}))
     .filter(item=>item.key);
@@ -2729,10 +2730,56 @@ async function syncReportMedia(groups,owner){
   }
   return counts;
 }
+const syncRecoveryIsCurrent=owner=>cloudUser?.id===owner;
+async function guardLegacyOwner(owner){
+  const ownership=await LearningStore.legacyOwnership(owner);
+  if(!syncRecoveryIsCurrent(owner))throw Error('账号已切换，请重新操作。');
+  if(ownership==='other')throw Object.assign(Error('此浏览器的旧数据已由其他账号确认，未合并或上传。'),{code:'LEGACY_OWNER_MISMATCH'});
+}
+async function downloadSyncRecovery(owner,id){
+  try{
+    const value=await SyncRecovery.pack(owner,id,syncRecoveryIsCurrent);
+    if(syncRecoveryIsCurrent(owner))downloadText('lexi-sync-recovery.json',JSON.stringify(value));
+  }catch(error){
+    if(syncRecoveryIsCurrent(owner))notify(error.message,'bad','同步恢复包未导出');
+  }
+}
+async function restoreSyncRecovery(owner,file,valid){
+  if(!file||!valid())return;
+  if(file.size>30*1024*1024)throw Error('单个恢复包超过 30 MB，未导入。');
+  await guardLegacyOwner(owner);
+  const pack=await SyncRecovery.verifyPack(owner,JSON.parse(await file.text()),syncRecoveryIsCurrent);
+  if(!valid())return;
+  const current=getHistory(),existing=StorageState.historyJSON(current),deleted=JSON.stringify(getHistoryTombstones());
+  const tombstones=HistoryData.normalizeTombstones(getHistoryTombstones(),pack.tombstones);
+  const result=reconcileHistoryData(mergeHistoryItems(current,normalizeHistoryItems(pack.history)),tombstones);
+  const previousKeys=new Set(current.map(historyIdentityKey)),nextKeys=new Set(result.history.map(historyIdentityKey));
+  const added=[...nextKeys].filter(key=>!previousKeys.has(key)).length,removed=[...previousKeys].filter(key=>!nextKeys.has(key)).length;
+  if(existing===StorageState.historyJSON(result.history)&&deleted===JSON.stringify(result.tombstones))return '本机已包含恢复包里的内容，没有重复合并。';
+  if(!await UIOverlays.confirmAction(`此包记录于 ${new Date(pack.savedAt).toLocaleString()}。将新增 ${added} 条历史，按删除标记移除 ${removed} 条，并合并重叠记录；设置和素材文件不变。请确认这批记录属于当前账号；保存后会按原流程同步。`,'合并同步恢复包','确认合并')||!valid())return;
+  if(existing!==StorageState.historyJSON(getHistory())||deleted!==JSON.stringify(getHistoryTombstones()))throw Error('历史在核对期间发生变化，请重新选择恢复包。');
+  if(!setHistory(result.history,{incomingTombstones:result.tombstones}))return '本机仍无法保存，请保留恢复包，在可正常保存的同账号设备上重试。';
+  return `已合并恢复包：新增 ${added} 条，按删除标记移除 ${removed} 条。`;
+}
+async function stageLegacyAccountData(owner,valid){
+  const saved=await AccountMigration.read(owner,syncRecoveryIsCurrent);
+  if(!valid())return;
+  if(saved)return '这个账号已有通过读回校验的迁移副本。旧数据仍保留，日常读写尚未切换。';
+  const preview=await AccountMigration.inspect(owner,localStorage,syncRecoveryIsCurrent);
+  if(!valid())return;
+  if(!preview)return '此浏览器没有需要迁移的旧数据。';
+  const approved=await UIOverlays.confirmAction(
+    `此浏览器的旧数据没有账号标记：${preview.history} 条历史、${preview.scenes} 个独立场景、${preview.tombstones} 条历史删除标记。仅在确认它们属于当前登录账号时继续。模型配置和媒体原件保留在原处，这次不上传、不替换现有数据。`,
+    '确认旧数据归属','确认归属并保存副本');
+  if(!approved||!valid())return;
+  await AccountMigration.stage(owner,localStorage,preview.digest,id=>valid()&&syncRecoveryIsCurrent(id));
+  if(valid())return '迁移副本已保存并读回校验。旧数据保留，日常读写尚未切换。';
+}
 async function openSyncReport(){
   if(!cloudReady())return;
   const owner=cloudUser.id;
   const dialog=AnkiBridge.dialog('同步诊断');
+  dialog.classList.add('sync-report-dialog');
   const body=dialog.querySelector('.scene-dialog-body');
   const heading=document.createElement('p');
   const output=document.createElement('pre');
@@ -2742,6 +2789,28 @@ async function openSyncReport(){
   refresh.type='button';refresh.className='plain-btn';refresh.textContent='刷新诊断显示';
   const download=document.createElement('button');
   download.type='button';download.className='plain-btn';download.textContent='导出诊断';
+  const restore=document.createElement('button'),file=document.createElement('input'),restoreStatus=document.createElement('p');
+  restore.type='button';restore.className='plain-btn';restore.textContent='从恢复包合并历史';
+  file.type='file';file.accept='application/json,.json';file.hidden=true;restore.onclick=()=>file.click();
+  restoreStatus.setAttribute('role','status');
+  file.onchange=async()=>{
+    const chosen=file.files[0],valid=()=>dialog.open&&syncRecoveryIsCurrent(owner);
+    file.value='';if(!chosen||!valid())return;
+    restore.disabled=true;
+    try{const message=await restoreSyncRecovery(owner,chosen,valid);if(message&&valid())restoreStatus.textContent=message}
+    catch(error){if(valid())restoreStatus.textContent=error.message}
+    finally{restore.disabled=false}
+  };
+  const migrate=document.createElement('button');
+  migrate.type='button';migrate.className='plain-btn';migrate.textContent='核对本机旧数据';
+  migrate.onclick=async()=>{
+    const valid=()=>dialog.open&&syncRecoveryIsCurrent(owner);
+    if(!valid())return;
+    migrate.disabled=true;restoreStatus.textContent='';
+    try{const message=await stageLegacyAccountData(owner,valid);if(message&&valid())restoreStatus.textContent=message}
+    catch(error){if(valid())restoreStatus.textContent=error.message}
+    finally{migrate.disabled=false}
+  };
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('lexi-sync-report:'+owner));
   if(!dialog.open||cloudUser?.id!==owner){dialog.close();return}
   const account=[...new Uint8Array(digest).slice(0,6)].map(n=>n.toString(16).padStart(2,'0')).join('');
@@ -2754,10 +2823,40 @@ async function openSyncReport(){
     output.textContent=JSON.stringify(value,null,2);
     return value;
   };
-  refresh.onclick=readReport;
+  const recovery=document.createElement('div');
+  recovery.className='sync-recovery-downloads';
+  const readRecovery=async()=>{
+    try{
+      const snapshots=await SyncRecovery.list(owner,syncRecoveryIsCurrent);
+      if(!dialog.open||!syncRecoveryIsCurrent(owner))return;
+      recovery.replaceChildren(...snapshots.map(row=>{
+        const button=document.createElement('button');
+        button.type='button';button.className='plain-btn';
+        button.textContent=`导出恢复包 · ${row.historyCount} 条历史 · ${new Date(row.savedAt).toLocaleString()}`;
+        button.onclick=()=>downloadSyncRecovery(owner,row.id);
+        return button;
+      }));
+      if(snapshots.length){
+        const ids=new Set(snapshots.map(row=>row.id));
+        const shown=state=>state.owner===owner&&ids.has(state.action?.syncRecoveryId);
+        for(let i=queuedToasts.length-1;i>=0;i--)if(shown(queuedToasts[i]))queuedToasts.splice(i,1);
+        for(const [key,state] of activeToasts)if(shown(state))dismissToast(key);
+      }
+    }catch(error){
+      if(dialog.open&&syncRecoveryIsCurrent(owner))recovery.textContent=error.message;
+    }
+  };
+  refresh.onclick=()=>{readReport();readRecovery()};
   download.onclick=()=>{const value=readReport();if(value)downloadText('lexi-sync-report.json',JSON.stringify(value,null,2))};
-  body.replaceChildren(heading,refresh,download,output);
+  const diagnostics=document.createElement('div'),recoveryTools=document.createElement('div'),section=document.createElement('section'),sectionTitle=document.createElement('h3'),details=document.createElement('details'),summary=document.createElement('summary');
+  diagnostics.className=recoveryTools.className='sync-report-actions';
+  diagnostics.append(refresh,download);recoveryTools.append(restore,migrate);
+  sectionTitle.textContent='历史恢复与迁移';
+  section.append(sectionTitle,recoveryTools,file,recovery,restoreStatus);
+  summary.textContent='诊断明细';details.append(summary,output);
+  body.replaceChildren(heading,diagnostics,section,details);
   readReport();
+  await readRecovery();
 }
 async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
   if(!cloudReady())return;
@@ -2772,13 +2871,14 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
   cloudBootstrapped=true;
   setCloudBusy(true,manual);
   if(manual)setCloudStatus('正在读取云端数据...','info',true);
-  let recoveryHistory;
+  let recoverySnapshot;
   let recoverySettings;
   const owner=cloudUser.id;
   const report=manual?{owner,checkedAt:new Date().toISOString(),phase:'本机读取',state:'进行中'}:null;
   if(report)lastManualSync=report;
   const step=phase=>{if(report)report.phase=phase};
   try{
+    await guardLegacyOwner(owner);
     StorageState.verifyReadable(localStorage);
     if(report){
       report.before=syncReportCounts(rawSyncableItems());
@@ -2805,6 +2905,7 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
       step('云端读取');
       const data=await fetchCloudRows();
       if(cloudUser?.id!==owner)return;
+      await guardLegacyOwner(owner);
       rememberCloudVersions(data);
       const remote=cloudRawMap(data);
       if(report){
@@ -2812,6 +2913,7 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
         report.versionsBefore??=syncReportVersions(data);
       }
       if(mode==='cloud'){
+        recoverySnapshot={history:remote[CLOUD_KEYS.history]??'[]',tombstones:remote[CLOUD_KEYS.historyTombstones]??'[]'};
         replaceLocalWithItems(remote);
         cloudLocalMergePending=false;
         await globalThis.DiagnosticStore?.flush();
@@ -2842,7 +2944,7 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
       }
       step('合并');
       const merged=Object.keys(remote).length?mergeSyncItems(local,remote):local;
-      recoveryHistory=merged[CLOUD_KEYS.history];
+      recoverySnapshot={history:merged[CLOUD_KEYS.history],tombstones:merged[CLOUD_KEYS.historyTombstones]};
       if(merged[CLOUD_KEYS.settings]!==local[CLOUD_KEYS.settings])recoverySettings=merged[CLOUD_KEYS.settings];
       step('本机写入');
       if(!mapsEqual(local,merged))replaceLocalWithItems(merged);
@@ -2900,11 +3002,29 @@ async function bootstrapCloudSync(mode='ask',manual=false,{probe=false}={}){
         message+=' 模型设置已保存到本机，历史仍待同步。';
       }catch{/* Keep the original sync failure visible if settings also cannot be saved. */}
     }
+    let recovery=null;
+    if(error?.storageCommit&&recoverySnapshot){
+      try{
+        const saved=await SyncRecovery.stage(owner,recoverySnapshot,syncRecoveryIsCurrent);
+        if(!syncRecoveryIsCurrent(owner))return;
+        if(report)report.recovery={retained:true,history:saved.historyCount,tombstones:saved.tombstoneCount};
+        message+=' 本轮历史和删除记录已另存，可在「同步诊断」导出。';
+        recovery={label:'导出恢复包',syncRecoveryId:saved.id,run:()=>downloadSyncRecovery(owner,saved.id)};
+      }catch{
+        if(!syncRecoveryIsCurrent(owner))return;
+        if(report)report.recovery={retained:false};
+        message+=' 未能另存恢复包，请在刷新前导出。';
+        recovery={label:'导出当轮恢复包',run:async()=>{
+          try{
+            const value=await SyncRecovery.transient(owner,recoverySnapshot,syncRecoveryIsCurrent);
+            if(syncRecoveryIsCurrent(owner))downloadText('lexi-sync-recovery.json',JSON.stringify(value));
+          }catch(error){
+            if(syncRecoveryIsCurrent(owner))notify(error.message,'bad','同步恢复包未导出');
+          }
+        }};
+      }
+    }
     setCloudStatus(message,'bad');
-    const recovery=error?.storageCommit&&typeof recoveryHistory==='string'?{
-      label:'导出合并历史',
-      run:()=>downloadText('ai-vocab-tool-sync-recovery-history.json',recoveryHistory),
-    }:null;
     notify(message,'bad','同步失败',!error?.storageCommit,recovery);
   }finally{
     if(report&&report.state==='进行中'){
@@ -2936,6 +3056,7 @@ async function uploadItemsToCloud(items,dirtySnapshot,baseline){
   const count=Object.keys(items).length;
   if(!count)return {count:0};
   try{
+    await guardLegacyOwner(owner);
     const versions=SyncState.versionMap(baseline);
     if(baseline.some(row=>!Number.isFinite(Date.parse(versions[row.key]))))throw new ApiResponse.ApiResponseError('同步');
     const expected=Object.fromEntries(Object.values(CLOUD_KEYS).map(key=>[key,versions[key]??null]));
@@ -3098,7 +3219,7 @@ function showView(id,button,options={}){
   if(next==='folders')renderFoldersView();
   if(next==='scenes')globalThis.SceneUI?.renderHub();
   if(next==='processing')globalThis.ProcessingPage?.open();
-  if(next==='study')globalThis.StudyPage?.open();
+  if(next==='study')globalThis.StudyPage?.open(options.studyScope);
   if(next==='exercise')globalThis.ExerciseCapture?.onRoute();
   if(next==='settings')renderSettings();
   if(next==='about')renderAbout();

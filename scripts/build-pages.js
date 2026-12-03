@@ -28,6 +28,8 @@ const files = [
   'source-directory.js',
   'source-directory.css',
   'learning-store.js',
+  'account-migration.js',
+  'sync-recovery.js',
   'memory-algorithm.js',
   'memory-journal.js',
   'memory-client.js',

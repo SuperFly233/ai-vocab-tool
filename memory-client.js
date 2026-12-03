@@ -10,14 +10,22 @@
   const response=await fetch('/api/memory',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,args}),signal:AbortSignal.timeout(20000)}),data=await ApiResponse.read(response,'记忆');if(owner()!==account)throw Error('账号已切换，旧响应未采用。');if(!response.ok)throw Object.assign(Error(data.error||'记忆请求未完成。'),{status:response.status});return data.data;
  }
  const syncing=new Map();
- async function sync(account){if(syncing.has(account))return syncing.get(account);const task=run(account).finally(()=>syncing.delete(account));syncing.set(account,task);return task}
+ async function sync(account){
+  if(owner()!==account||!cloudUser)throw Error('账号已切换或未登录，未同步评分。');
+  if(syncing.has(account))return syncing.get(account);
+  const work=()=>{if(owner()!==account)throw Error('账号已切换，未同步评分。');return run(account)};
+  const task=(navigator.locks?navigator.locks.request('lexi-memory-sync:'+account,work):Promise.resolve().then(work)).finally(()=>syncing.delete(account));
+  syncing.set(account,task);return task;
+ }
  async function run(account){
   const pending=await MemoryJournal.pending(account);let acknowledged=0;
-  for(const row of pending){if(row.status==='conflict')continue;const event=row.event;if(owner()!==account)throw Error('账号已切换。');
+  const chain=event=>MemoryJournal.targetKey(event.groupId,event.targetId);
+  const blocked=new Set(pending.filter(row=>row.status==='conflict').map(row=>chain(row.event)));
+  for(const row of pending){const event=row.event,target=chain(event);if(row.status!=='pending'||blocked.has(target))continue;if(owner()!==account)throw Error('账号已切换。');
    try{const result=await request(account,'score',{groupId:event.groupId,targetId:event.targetId,requestId:event.eventId,rating:event.rating,expectedRevision:event.expectedRevision,previousEventId:event.previousEventId,fingerprint:event.fingerprint,at:event.at});
-    if(!result.event||!equal(result.event.after,event.after)||!equal(result.event.before,event.before)||result.event.revision!==event.revision||result.state.fingerprint!==event.fingerprint){await MemoryJournal.markConflict(account,event.eventId,result);continue}
+    if(!result?.event||!equal(result.event.after,event.after)||!equal(result.event.before,event.before)||result.event.revision!==event.revision||result.state?.fingerprint!==event.fingerprint){blocked.add(target);await MemoryJournal.markConflict(account,event.eventId,result);continue}
     await MemoryJournal.acknowledge(account,event.eventId,{...result.event});acknowledged++;
-   }catch(error){if(error.status!==409)throw error;let remote=null;try{remote=await request(account,'preview',{groupId:event.groupId,targetId:event.targetId,fingerprint:event.fingerprint})}catch{}await MemoryJournal.markConflict(account,event.eventId,{message:error.message,...(remote?{remote}:{})})}
+   }catch(error){if(error.status!==409)throw error;blocked.add(target);let remote=null;try{remote=await request(account,'preview',{groupId:event.groupId,targetId:event.targetId,fingerprint:event.fingerprint})}catch{}if(owner()!==account)throw Error('账号已切换，旧响应未采用。');await MemoryJournal.markConflict(account,event.eventId,{message:error.message,...(remote?{remote}:{})})}
   }
   return {acknowledged,pending:await MemoryJournal.pending(account)};
  }

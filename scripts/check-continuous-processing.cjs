@@ -57,7 +57,7 @@ const profile={id:'vision',name:'Fixture vision',apiUrl:'https://vision.example.
   assert.equal(imported[0].provenance.modifiedAt,'2025-03-07T00:00:00.000Z');
   assert.equal(imported[0].provenance.capturedAt,'');
   assert.equal(requests.length,0,'intake sends no model requests');
-  await page.locator('[data-processing-tab="records"]').click();
+  await page.locator('[data-processing-tab="ready"]').click();
   await page.locator('[data-processing-auto-query]').check();
   await page.getByRole('button',{name:'连续处理',exact:true}).click();
   await page.locator('[data-ai-profile]').selectOption('vision',{force:true});
@@ -97,8 +97,8 @@ const profile={id:'vision',name:'Fixture vision',apiUrl:'https://vision.example.
   assert.equal(finished.rows.find(row=>row.jobId&&row.error?.includes('歧义句子')).outputs.length,1,'conflicting translations are not collected silently');
   assert.equal(lookups,0,'model or folder guesses are not independent source evidence');
   assert.equal(plan.autoQuery,true,'test actually authorized the separate lookup budget');
-  await page.getByRole('button',{name:'去学习',exact:true}).click();
-  await page.getByRole('button',{name:'选择内容',exact:true}).click();
+  await page.getByRole('button',{name:'本批操作',exact:true}).click();
+  await page.getByRole('menuitem',{name:'学习本批',exact:true}).click();
   const phrase=page.getByRole('checkbox',{name:/^next sentence\s/});
   await phrase.waitFor();
   assert.equal(await phrase.count(),1,'phrase remains distinct from the full sentence');

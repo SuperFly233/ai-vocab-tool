@@ -36,7 +36,7 @@ function setup(source,{storageFail=false}={}){
   const request=JSON.parse(options.body);actions.push(request.action);
   if(request.action==='put')chunks=request.chunks;
   if(request.action==='complete')manifest={size:ref.size,mime:ref.mime,chunks:chunks.length};
-  return {ok:true,json:async()=>({manifest,chunks})};
+  return {ok:true,json:async()=>({manifest,chunks,...(request.checkChunks&&manifest?{missing:chunks.length?[]:[0]}:{})})};
  };
  origin.context.fetch=mac.context.fetch=cloud;
  origin.records.set(ref.id,{ref,blob:new Blob(['original'],{type:ref.mime}),uploadedFor:['one']});
@@ -48,6 +48,19 @@ function setup(source,{storageFail=false}={}){
  assert.equal(await (await mac.context.SceneMedia.resolve(ref,{refresh:true})).blob.text(),'original');
  await origin.context.SceneMedia.upload(ref,()=>{},{retry:true});
  assert.deepEqual(actions.slice(-3),['manifest','get','manifest'],'Healthy assets are checked but not uploaded again');
+ chunks=[];
+ assert.equal(await origin.context.SceneMedia.upload(ref,()=>{},{retry:true}),'uploaded','Partial cloud files are repaired even when their manifest exists');
+ assert.deepEqual(actions.slice(-3),['manifest','put','complete']);
+ assert.equal(await (await mac.context.SceneMedia.resolve(ref,{refresh:true})).blob.text(),'original');
+ const partial={...ref,id:'b'.repeat(64),size:512*1024+8},partialOrigin=setup(current),ranges=[];
+ partialOrigin.records.set(partial.id,{ref:partial,blob:new Blob([Buffer.alloc(512*1024),'original'],{type:ref.mime}),uploadedFor:['one']});
+ partialOrigin.context.SceneData.inspectFile=async blob=>({ref:partial,blob});
+ partialOrigin.context.fetch=async(_,options)=>{
+  const req=JSON.parse(options.body);if(req.action==='put')ranges.push(...req.chunks.map(chunk=>chunk.index));
+  return {ok:true,json:async()=>({manifest:{size:partial.size,mime:partial.mime,chunks:2},missing:[1]})};
+ };
+ await partialOrigin.context.SceneMedia.upload(partial,()=>{},{retry:true});
+ assert.deepEqual(ranges,[1],'The source device only sends the missing indexes');
  const ui=fs.readFileSync('scene-ui.js','utf8'),auto=ui.slice(ui.indexOf('  function pauseMediaSync('),ui.indexOf('  function renderReview('));let uploadCount=0;const retryFlags=[];
  const scan={cloudUser:{id:'one'},syncJob:null,syncGroups:new Map(),library:()=>[{id:'scene',groupId:'scene',media:[ref]},{id:'next',groupId:'next',media:[ref]}],getHistory:()=>[],scenes:()=>[],SceneData:{getFile:async()=>({blob:new Blob(['test']),uploadedFor:[]}),mediaReferences:s=>s.media},syncScene:async(_id,_sceneId,_announce,retry)=>{uploadCount++;retryFlags.push(retry)},pushLog(){}};
  vm.createContext(scan);vm.runInContext(auto+';globalThis.run=syncPending;',scan);await scan.run();assert.equal(uploadCount,0,'An unrequested scan cannot upload unedited local files');await scan.run(['scene']);assert.equal(uploadCount,1,'Explicitly saved group can upload its pending local file');

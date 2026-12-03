@@ -37,17 +37,19 @@ const server=require('./browser-test-server.cjs').createServer();
    }
   });
   const go=async(first)=>{
-   await page.locator('[data-processing-tab="records"]').click();
+   await page.locator('[data-processing-tab="repair"]').click();
    await page.locator('[data-processing-auto-query]').check();
-   await page.getByRole('button',{name:'慢速补处理',exact:true}).click();
+   await page.getByRole('button',{name:'处理记录更多操作'}).click();
+   await page.getByText('慢速重试旧任务',{exact:true}).click();
+   await page.getByRole('button',{name:'开始补处理',exact:true}).waitFor();
    assert.match(await page.locator('#confirm-message').textContent(),first?/处理 4 条/:/处理 2 条/);
    await page.getByRole('button',{name:'开始补处理',exact:true}).click();
   };
   await go(true);
   await page.locator('[data-ai-profile]').selectOption('current',{force:true});
   await page.locator('[data-ai-confirm]').click();
-  await page.waitForFunction(()=>document.querySelector('[data-processing-count]').textContent.includes('已收集 2'));
-  await page.locator('[data-processing-tab="records"]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-processing-tab="review"] small').textContent==='2');
+  await page.locator('[data-processing-tab="repair"]').click();
   const progress=page.locator('[data-processing-progress]');
   await page.waitForFunction(()=>document.querySelector('[data-progress-label]').textContent.includes('已处理 2/4 张'));
   assert.match(await progress.textContent(),/等待下一次模型请求.*已收集 2.*剩余 2/);

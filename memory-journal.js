@@ -25,11 +25,20 @@
  async function acknowledge(account,eventId,remote){
   const receipt=eventKey(eventId),outbox='memory:outbox';return LearningStore.atomic(account,[receipt,outbox],values=>{
    const row=values.get(receipt);if(!row||row.event.account!==account||!remote||remote.account!==account||remote.groupId!==row.event.groupId||remote.targetId!==row.event.targetId||remote.eventId!==eventId||remote.fingerprint!==row.event.fingerprint||remote.revision!==row.event.revision)throw conflict();
-   if(row.status==='conflict')throw conflict();
+   if(row.status==='synced')return {writes:[],result:true};
+   if(row.status!=='pending')throw conflict();
    return {writes:[[receipt,{...row,status:'synced',remote}],[outbox,(values.get(outbox)||[]).filter(id=>id!==eventId)]],result:true};
   });
  }
- async function markConflict(account,eventId,remote){const receipt=eventKey(eventId);return LearningStore.atomic(account,[receipt],values=>{const row=values.get(receipt);if(!row||row.event.account!==account)throw conflict();return {writes:[[receipt,{...row,status:'conflict',remote}]],result:true}})}
+ async function markConflict(account,eventId,remote){
+  const receipt=eventKey(eventId),outbox='memory:outbox';
+  return LearningStore.atomic(account,[receipt,outbox],values=>{
+   const row=values.get(receipt);
+   if(!row||row.event.account!==account)throw conflict();
+   if(row.status!=='pending'||!(values.get(outbox)||[]).includes(eventId))return {writes:[],result:false};
+   return {writes:[[receipt,{...row,status:'conflict',remote}]],result:true};
+  });
+ }
  async function receive(account,state){
   if(state.account!==account||!Number.isSafeInteger(state.revision)||state.revision<1||state.algorithm!=='ts-fsrs@5.4.2/FSRS-6')throw Error('远端记忆状态无效。');
   const records=await pending(account),key=targetKey(state.groupId,state.targetId);

@@ -26,27 +26,33 @@
     if(retry)failures.delete(failureKey);
     if(failures.has(failureKey))throw failures.get(failureKey);
     const work=(async()=>{
+      if(typeof guardLegacyOwner==='function')await guardLegacyOwner(owner);
       const record=await SceneData.getFile(ref.id);
       if(record?.uploadedFor?.includes(owner)&&!retry)return;
-      const info=await request('manifest',{id:ref.id},owner);
+      const info=await request('manifest',{id:ref.id,...(retry?{checkChunks:true}:{})},owner);
       const count=Math.ceil(ref.size/SIZE);
       if(info.manifest&&(info.manifest.size!==ref.size||info.manifest.mime!==ref.mime||info.manifest.chunks!==count))throw new Error('云端素材元信息不一致，已停止同步。');
-      if(info.manifest&&!record?.blob)return;
+      let pending=info.manifest?[]:Array.from({length:count},(_,i)=>i);
+      if(info.manifest&&retry){
+        if(!Array.isArray(info.missing)||info.missing.some(i=>!Number.isInteger(i)||i<0||i>=count)||new Set(info.missing).size!==info.missing.length)throw new Error('未能验证云端分片，未把此素材标记为已修复。');
+        pending=info.missing;
+      }
+      if(info.manifest&&!record?.blob&&!pending.length)return;
       if(!record?.blob)throw new Error('本机缺少原始素材，无法上传。');
-      if(!info.manifest){
+      if(pending.length){
         if(retry)await verify(ref,record.blob);
-        for(let index=0;index<count;index+=2){
+        for(let index=0;index<pending.length;index+=2){
           if(cloudUser?.id!==owner)throw new Error('账号已切换，素材同步已停止。');
           const chunks=[];
-          for(let offset=index;offset<Math.min(count,index+2);offset++)chunks.push({index:offset,data:base64(new Uint8Array(await record.blob.slice(offset*SIZE,(offset+1)*SIZE).arrayBuffer()))});
-          await request('put',{...ref,chunks},owner);onProgress(Math.round(Math.min(count,index+2)/count*100));
+          for(const offset of pending.slice(index,index+2))chunks.push({index:offset,data:base64(new Uint8Array(await record.blob.slice(offset*SIZE,(offset+1)*SIZE).arrayBuffer()))});
+          await request('put',{...ref,chunks},owner);onProgress(Math.round(Math.min(pending.length,index+2)/pending.length*100));
         }
         await request('complete',ref,owner);
       }
       if(cloudUser?.id!==owner)throw new Error('账号已切换，素材同步已停止。');
       failures.delete(`download:${key}`);
       if(!record.uploadedFor?.includes(owner))await SceneData.putRecord(ref.id,{...record,uploadedFor:[...new Set([...(record.uploadedFor||[]),owner])]});
-      return info.manifest?'verified':'uploaded';
+      return pending.length?'uploaded':'verified';
     })();
     uploading.set(key,work);
     try{return await work}catch(error){failures.set(failureKey,error);throw error}finally{uploading.delete(key)}

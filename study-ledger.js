@@ -33,12 +33,48 @@
  function validState(s,account){
   return s&&s.account===account&&typeof s.groupId==='string'&&s.groupId.length<=200&&typeof s.targetId==='string'&&s.targetId.length<=200&&s.algorithm===algorithm&&/^[a-f\d]{64}$/.test(s.fingerprint)&&Number.isSafeInteger(s.revision)&&s.revision>0&&typeof s.paused==='boolean'&&s.card&&Number.isFinite(Date.parse(s.card.due))&&Number.isSafeInteger(s.card.reps)&&s.card.reps>=0&&['stability','difficulty','elapsed_days','scheduled_days','lapses','learning_steps','state'].every(k=>typeof s.card[k]==='number'&&Number.isFinite(s.card[k])&&s.card[k]>=0)&&(!s.card.last_review||Number.isFinite(Date.parse(s.card.last_review)));
  }
- async function restore(input,account=owner()){
+ const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+ const equal=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
+ async function verifyBackup(input,account=owner()){
   await library();if(input?.format!=='lexi-study'||input.version!==1||input.account!==account||input.algorithm!==algorithm||!Array.isArray(input.states)||input.states.length>20000||!Array.isArray(input.events)||input.events.length>100000||input.states.some(s=>!validState(s,account))||new Set(input.states.map(key)).size!==input.states.length)throw Error('学习备份格式、账号或算法不匹配，原记录未改动。');
-  engine().learningDay(new Date().toISOString(),input.timeZone);
+  const scheduler=engine(),now=new Date().toISOString();
+  if(typeof input.timeZone!=='string'||!input.timeZone||input.states.some(state=>typeof state.timeZone!=='string'||!state.timeZone))throw Error('备份缺少学习时区，原记录未改动。');
+  scheduler.learningDay(now,input.timeZone);
   const states=new Map(input.states.map(s=>[key(s),s]));
-  if(input.events.some(e=>!states.has(key(e))||e.account!==account||e.algorithm!==algorithm||!Number.isFinite(Date.parse(e.at))||![1,2,3,4].includes(e.rating)||!/^[a-f\d-]{36}$/i.test(e.eventId||'')||!e.before||!e.after)||new Set(input.events.map(e=>e.eventId)).size!==input.events.length)throw Error('评分记录格式不正确。');
-  return mutate(account,data=>{const accepted=new Set();let conflicts=0;for(const s of input.states){const live=data.states.find(v=>key(v)===key(s));if(!live){data.states.push(copy(s));accepted.add(key(s))}else if(JSON.stringify(live)!==JSON.stringify(s))conflicts++}for(const e of input.events)if(accepted.has(key(e))&&!data.events.some(v=>v.eventId===e.eventId))data.events.push(copy(e));if(data.states.length===input.states.length&&accepted.size===input.states.length)data.timeZone=input.timeZone;return {added:accepted.size,conflicts}});
+  if(input.events.some(e=>!e||!states.has(key(e))||e.account!==account||e.algorithm!==algorithm||!Number.isFinite(Date.parse(e.at))||![1,2,3,4].includes(e.rating)||!/^[a-f\d-]{36}$/i.test(e.eventId||'')||!/^[a-f\d]{64}$/.test(e.fingerprint||'')||!e.before||!e.after||!Number.isSafeInteger(e.expectedRevision)||e.expectedRevision<1||e.revision!==e.expectedRevision+1||e.undone!==undefined&&typeof e.undone!=='boolean')||new Set(input.events.map(e=>e.eventId)).size!==input.events.length)throw Error('评分记录格式不正确。');
+  const grouped=new Map();
+  for(const event of input.events){const id=key(event);if(!grouped.has(id))grouped.set(id,[]);grouped.get(id).push(event)}
+  for(const [id,state] of states){
+   const events=(grouped.get(id)||[]).sort((a,b)=>a.revision-b.revision);
+   const fail=()=>{throw Error('评分历史与当前排程不一致，原记录未改动。')};
+   let replay=scheduler.enroll(state,events[0]?.before?.due||state.card.due);
+   for(const event of events){
+    // Pausing and confirming changed content can advance revisions without changing the card.
+    if(event.expectedRevision<replay.revision||event.previousEventId!==replay.lastEventId||!equal(event.before,replay.card))fail();
+    const next=scheduler.score({...replay,revision:event.expectedRevision,fingerprint:event.fingerprint},event,event.at);
+    if(!equal(event.after,next.event.after)||!equal(event.log,next.event.log)||event.learningDay!==next.event.learningDay)fail();
+    replay=event.undone?scheduler.undoScore(next.state,next.event,event.revision):next.state;
+   }
+   if(state.revision<replay.revision||state.lastEventId!==replay.lastEventId||!equal(state.card,replay.card))fail();
+  }
+  return {states:input.states.length,events:input.events.length};
  }
- root.StudyLedger=Object.freeze({library,engine,read,enroll,rate,undo,pause,confirm,fingerprint,key,restore,algorithm});
+ async function restore(input,account=owner()){
+  input=copy(input);
+  await verifyBackup(input,account);
+  return mutate(account,data=>{
+   const liveById=new Map(data.states.map(state=>[key(state),state])),used=new Map(data.events.map(event=>[event.eventId,event])),blocked=new Set();
+   for(const event of input.events){const existing=used.get(event.eventId);if(existing&&!equal(existing,event))blocked.add(key(event))}
+   const accepted=new Set();let conflicts=0;
+   for(const state of input.states){
+    const id=key(state),live=liveById.get(id);
+    if(blocked.has(id)||live&&!equal(live,state)){conflicts++;continue}
+    if(!live){data.states.push(copy(state));accepted.add(id)}
+   }
+   for(const event of input.events)if(accepted.has(key(event))&&!used.has(event.eventId))data.events.push(copy(event));
+   if(data.states.length===input.states.length&&accepted.size===input.states.length)data.timeZone=input.timeZone;
+   return {added:accepted.size,conflicts};
+  });
+ }
+ root.StudyLedger=Object.freeze({library,engine,read,enroll,rate,undo,pause,confirm,fingerprint,key,restore,verifyBackup,algorithm});
 })(globalThis);

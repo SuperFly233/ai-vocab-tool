@@ -29,6 +29,14 @@ expect(state.version('history')===2,'Dirty versions must increase per key');
 const second=state.snapshot();
 state.clear(second);
 expect(state.size()===0,'The latest successful upload must clear its dirty key');
+state.mark('history');
+state.clear(second);
+expect(state.has('history'),'A delayed acknowledgement must not clear an edit made after a successful upload');
+const beforeForce=state.snapshot();
+state.clearKeys(['history']);
+state.mark('history');
+state.clear(beforeForce);
+expect(state.has('history'),'A delayed acknowledgement must not clear an edit after an authoritative reset');
 
 state.mark('logs');
 state.clearKeys(['logs']);

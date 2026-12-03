@@ -2,8 +2,9 @@
  'use strict';
  const owner=()=>cloudUser?.id||'local',storage='processing:inbox:v1',recoveryRateKey='processing:recovery-rate:v1',esc=v=>escapeHTML(String(v??''));
  const PLAN_LIMIT=100,GROUP_SIZE=20,LOOKUP_LIMIT=20;
- const labels={ready:'原件已保存',running:'正在分析',collecting:'正在收集',complete:'已收集',skipped:'未发现完整对话',attention:'需处理',error:'处理失败',interrupted:'待恢复',archived:'已归档'};
- let node,tab='inbox',selected=new Set(),run=null,renderTimer=0,stamp=0,busyImport=false,starting=false,limit=100,archived=false,urls=new Map();
+ const labels={ready:'原件已保存',running:'正在分析',collecting:'正在收集',complete:'已保存场景',skipped:'未发现完整对话',attention:'需处理',error:'处理失败',interrupted:'待恢复',archived:'已归档'};
+ const taskViews={ready:'待开始',running:'处理中',repair:'待修复',review:'待核对'};
+ let node,tab='inbox',taskView='ready',batchOnly=false,sourcePending=false,selected=new Set(),run=null,renderTimer=0,stamp=0,busyImport=false,starting=false,limit=100,archived=false,urls=new Map();
  let nextBatchRequest=0;
  function pauseBatch(batch){batch.paused=true;batch.wake?.()}
  async function waitForBatchRequest(batch){
@@ -51,31 +52,46 @@
  async function open(){try{return await openView()}catch(e){status(e.message)}}
  async function openView(){
   node=document.querySelector('#view-processing');const account=owner();selected.clear();release();
-  node.innerHTML=`<header class="learning-page-head"><div><h1>素材处理</h1><p data-processing-count></p></div><div class="action-row"><button class="plain-btn" data-processing-study>${icon('book-open')}去学习</button><button class="plain-btn primary-btn" data-processing-import>${icon('image-plus')}导入图片</button></div></header><nav class="learning-tabs" aria-label="素材来源"><button data-processing-tab="inbox">处理列表</button><button data-processing-tab="records">过往分析</button><button data-processing-tab="scenes">已有场景</button></nav><section class="processing-controls"><label><input type="checkbox" data-processing-all>选择当前列表</label><label><input type="checkbox" data-processing-auto-query>自动查词（本批最多20次）</label><button class="plain-btn" data-processing-model>${icon('sliders-horizontal')}模型配置</button><button class="plain-btn primary-btn" data-processing-start>${icon('play')}开始处理</button><button class="plain-btn" data-processing-pause hidden>${icon('pause')}暂停后续任务</button></section><p class="processing-model" data-processing-model-label></p><div data-processing-list></div><p class="learning-status" role="status" data-processing-status></p><input type="file" accept="${SceneData.imageAccept}" multiple hidden data-processing-files>`;
+  node.innerHTML=`<header class="learning-page-head"><div><h1>素材处理</h1><p data-processing-count></p></div><div class="action-row"><button class="plain-btn primary-btn" data-processing-import>${icon('image-plus')}导入图片</button></div></header><nav class="learning-tabs processing-status-tabs" aria-label="处理状态"></nav><section class="processing-controls"><label><input type="checkbox" data-processing-all>全选</label><label><input type="checkbox" data-processing-auto-query>自动查词（本批最多20次）</label><button class="plain-btn" data-processing-model>${icon('sliders-horizontal')}模型配置</button><button class="plain-btn primary-btn" data-processing-start>${icon('play')}开始处理</button><button class="plain-btn" data-processing-pause hidden>${icon('pause')}暂停后续任务</button></section><p class="processing-model" data-processing-model-label></p><div data-processing-list></div><p class="learning-status" role="status" data-processing-status></p><input type="file" accept="${SceneData.imageAccept}" multiple hidden data-processing-files>`;
+  const navigation=node.querySelector('.learning-tabs');
+  navigation.innerHTML=Object.entries(taskViews).map(([key,name])=>`<button type="button" data-processing-tab="${key}"><span>${name}</span><small></small></button>`).join('');
+  const filters=document.createElement('div');filters.className='processing-filters';
+  filters.innerHTML=`<button type="button" class="plain-btn processing-secondary" data-processing-filter aria-haspopup="menu">${icon('sliders-horizontal')}筛选<span data-filter-count></span></button><button type="button" class="plain-btn processing-batch-menu" data-processing-batch-menu aria-haspopup="menu">本批操作${icon('chevron-down')}</button><button type="button" class="plain-btn primary-btn" data-processing-review-selected>核对完成</button>`;
+  filters.prepend(node.querySelector('[data-processing-all]').closest('label'));navigation.after(filters);
+  const filter=filters.querySelector('[data-processing-filter]'),batchMenu=filters.querySelector('[data-processing-batch-menu]');
+  filter.onclick=async()=>{
+   const data=await read(account);if(!visible()||account!==owner())return;
+   const toggle=callback=>()=>{callback();selected.clear();render({explicit:true});filter.focus({preventScroll:true})};
+   SharedUI.menu(filter,[
+    latestBatch(data)&&{label:batchOnly?'取消只看本批':'只看本批',icon:batchOnly?'check':'layers',run:toggle(()=>{batchOnly=!batchOnly})},
+    taskView==='review'&&{label:sourcePending?'显示所有来源':'只看来源待确认',icon:sourcePending?'check':'filter',run:toggle(()=>{sourcePending=!sourcePending})},
+    (batchOnly||sourcePending)&&{label:'清除筛选',icon:'x',run:toggle(()=>{batchOnly=sourcePending=false})}
+   ]);
+  };
+  const openBatch=callback=>batchScenes(account).then(ids=>{if(ids.length&&visible()&&account===owner())return callback(ids)}).catch(e=>status(e.message));
+  batchMenu.onclick=()=>SharedUI.menu(batchMenu,[
+   {label:'学习本批',icon:'book-open',run:()=>openBatch(ids=>showView('study',null,{studyScope:ids}))},
+   {label:'整理本批来源',icon:'layers',run:()=>openBatch(ids=>root.SourceDirectory?.open('',null,{sceneIds:ids}))}
+  ]);
+  filters.querySelector('[data-processing-review-selected]').onclick=async()=>{try{await reviewRows(account,(await sources(account)).filter(row=>row.outputs?.length&&selected.has(row.id)))}catch(e){status(e.message)}};
   node.querySelector('[data-processing-import]').onclick=()=>node.querySelector('[data-processing-files]').click();node.querySelector('[data-processing-files]').onchange=e=>{const files=[...e.target.files];e.target.value='';receive(files).catch(e=>status(e.message))};
-  node.querySelector('[data-processing-study]').onclick=()=>showView('study');
-  const more=document.createElement('button');more.type='button';more.className='icon-btn';more.setAttribute('aria-label','处理记录更多操作');more.dataset.tip='更多操作';more.innerHTML=icon('ellipsis');node.querySelector('.learning-page-head .action-row').prepend(more);more.onclick=()=>SharedUI.menu(more,[{label:archived?'返回处理列表':'查看已归档记录',icon:'archive',run:()=>{tab='inbox';archived=!archived;selected.clear();render()}},{label:'导出处理记录（不含图片文件）',icon:'download',run:async()=>{try{const data=await read(account);if(account===owner())downloadText('Lexi-processing-records.json',JSON.stringify({format:'lexi-processing',...data},null,2))}catch(e){status(e.message)}}}]);
+  const more=document.createElement('button');more.type='button';more.className='icon-btn';more.setAttribute('aria-label','处理记录更多操作');more.dataset.tip='更多操作';more.innerHTML=icon('ellipsis');node.querySelector('.learning-page-head .action-row').append(more);more.onclick=()=>SharedUI.menu(more,[folder.isConnected&&{label:'导入文件夹',icon:'folder',run:()=>folder.click()},{label:'查看已清理',icon:'archive',run:()=>{tab='inbox';archived=true;selected.clear();render()}},{label:'慢速重试旧任务',icon:'play',run:()=>start(true).catch(e=>status(e.message))},{label:'整理作品与来源',icon:'layers',run:()=>root.SourceDirectory?.open()},{label:'补充已有场景',icon:'images',run:()=>{tab='scenes';archived=false;selected.clear();render()}},{label:'导出处理记录（不含图片文件）',icon:'download',run:async()=>{try{const data=await read(account);if(account===owner())downloadText('Lexi-processing-records.json',JSON.stringify({format:'lexi-processing',...data},null,2))}catch(e){status(e.message)}}}]);
   node.querySelector('[data-processing-model]').onclick=async()=>{await SceneAI.chooseProfile(true);schedule()};
-  const slow=document.createElement('button');slow.type='button';slow.hidden=true;slow.className='plain-btn';slow.dataset.processingRecover='';slow.innerHTML=icon('play')+'慢速补处理';node.querySelector('[data-processing-start]').after(slow);
-  const continuous=document.createElement('button');continuous.type='button';continuous.className='plain-btn';continuous.dataset.processingPlan='';continuous.textContent='连续处理';slow.after(continuous);
+  const continuous=document.createElement('button');continuous.type='button';continuous.className='plain-btn';continuous.dataset.processingPlan='';continuous.textContent='连续处理';node.querySelector('[data-processing-start]').after(continuous);
   continuous.onclick=()=>start('plan').catch(e=>status(e.message));
   const finish=document.createElement('button');finish.type='button';finish.className='plain-btn';finish.hidden=true;finish.dataset.processingFinish='';finish.textContent='结束此批次';continuous.after(finish);
   finish.onclick=()=>closePlan().catch(e=>status(e.message));
-  const sourcesButton=document.createElement('button');sourcesButton.type='button';sourcesButton.className='icon-btn';sourcesButton.setAttribute('aria-label','整理作品与来源');sourcesButton.dataset.tip='整理作品与来源';sourcesButton.innerHTML=icon('layers');
-  node.querySelector('.learning-page-head .action-row').prepend(sourcesButton);sourcesButton.onclick=()=>root.SourceDirectory?.open();
   const folder=document.createElement('input');folder.type='file';folder.hidden=true;folder.multiple=true;
   if('webkitdirectory' in folder){
    folder.setAttribute('webkitdirectory','');node.append(folder);
    folder.onchange=()=>{const files=[...folder.files];folder.value='';receive(files).catch(e=>status(e.message))};
-   const button=document.createElement('button');button.type='button';button.className='plain-btn';button.dataset.processingFolder='';button.innerHTML=icon('folder')+'导入文件夹';node.querySelector('[data-processing-import]').before(button);button.onclick=()=>folder.click();
   }
   const progress=document.createElement('div');progress.hidden=true;progress.className='processing-progress';progress.dataset.processingProgress='';progress.setAttribute('role','status');
   progress.innerHTML='<strong data-progress-label></strong><progress aria-label="已处理素材"></progress><span data-progress-detail></span>';
   node.querySelector('[data-processing-model-label]').after(progress);
   progress.after(node.querySelector('[data-processing-status]'));
-  slow.onclick=()=>start(true).catch(e=>status(e.message));
   node.querySelector('[data-processing-start]').onclick=()=>start().catch(e=>status(e.message));node.querySelector('[data-processing-pause]').onclick=()=>{if(run){pauseBatch(run);status('已暂停后续任务，已经发送的分析会完成并保存。');schedule()}};
-  node.querySelectorAll('[data-processing-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.processingTab;selected.clear();render()});node.querySelector('[data-processing-all]').onchange=e=>{node.querySelectorAll('[data-processing-select]').forEach(input=>{input.checked=e.target.checked;input.checked?selected.add(input.dataset.processingSelect):selected.delete(input.dataset.processingSelect)});schedule()};
+  node.querySelectorAll('[data-processing-tab]').forEach(b=>b.onclick=()=>{tab='inbox';archived=false;taskView=b.dataset.processingTab;selected.clear();render({explicit:true})});node.querySelector('[data-processing-all]').onchange=e=>{node.querySelectorAll('[data-processing-select]').forEach(input=>{input.checked=e.target.checked;input.checked?selected.add(input.dataset.processingSelect):selected.delete(input.dataset.processingSelect)});schedule()};
   const data=await read(account);if(account!==owner())return;if(!run&&navigator.locks&&data.rows.some(row=>['running','collecting'].includes(row.state)))await navigator.locks.request('lexi-processing:'+account,{ifAvailable:true},lock=>lock&&account===owner()&&change(account,d=>{for(const row of d.rows)if(['running','collecting'].includes(row.state)){row.state='interrupted';row.error='上次处理未完成；已有结果不会重复生成。'}}));
   await render();if(data.rows.some(r=>r.state==='interrupted'))status('未完成项已保留。开始处理前可选择恢复范围。');
  }
@@ -112,32 +128,110 @@
    status(`已保存 ${saved} 张素材`);
   }catch(e){failed++;firstFailure||=e.message;status(e.message);if(e.name==='QuotaExceededError'||/quota|空间不足/i.test(e.message)){remaining=files.length-saved-duplicates-failed;break}}}
   if(account!==owner())return;
-  tab='inbox';archived=false;selected.clear();await render();
+  tab='inbox';taskView='ready';archived=false;batchOnly=sourcePending=false;selected.clear();await render();
   status(`已保存 ${saved} 张${converts?'素材':'原件'}${converts?' · '+converts+' 张已转换为 JPEG':''}${duplicates?' · 重复 '+duplicates+' 张（含同批重复）':''}${failed?' · '+failed+' 张未导入：'+firstFailure:''}${remaining?' · '+remaining+' 张尚未导入':''}。连续处理每次最多100条。`);
   }finally{busyImport=false}
  }
- async function sources(account){
-  if(tab==='records'){const used=new Set((await read(account)).rows.map(r=>r.jobId));return (await SceneAITasks.list(account)).filter(j=>!used.has(j.id)).map(j=>({id:'record:'+j.id,name:j.result?.title||j.scene.title||j.scene.quote||'过往分析',scene:j.scene,job:j,state:j.state,outputs:[]}))}
+ const latestBatch=data=>data.runs.find(r=>r.large&&!r.closedAt)||data.runs.at(-1);
+ const pendingSource=scene=>!scene?.sourceRef||!['manual','teyvat'].includes(scene.sourceRef.method);
+ function taskState(row,job){
+  if(row.state==='archived')return 'archive';
+  if(['running','collecting','queued'].includes(row.state)||['running','queued'].includes(job?.state)&&row.state!=='complete')return 'running';
+  if(['complete','reviewed','check'].includes(row.state)||job?.result&&row.state!=='attention')return 'review';
+  if(['error','attention','skipped','interrupted'].includes(row.state))return 'repair';
+  return row.state==='ready'?'ready':null;
+ }
+ async function listTasks(account,data){
+  const jobs=await SceneAITasks.list(account),byId=new Map(jobs.map(j=>[j.id,j])),used=new Set(data.rows.map(row=>row.jobId));
+  const scenes=new Map(SceneUI.sceneGroups().map(g=>[g.scene.groupId,g.scene]));
+  const flight=data.runs.find(r=>r.large&&!r.closedAt)?.inFlight;
+  const rows=data.rows.map(row=>{
+   const job=byId.get(row.jobId),uncertainRequest=row.uncertainRequest||flight?.kind==='vision'&&flight.row===row.id&&row.state==='interrupted'&&!job?.result;
+   return {...row,view:taskState(row,job),uncertainRequest};
+  });
+  for(const job of jobs){
+   if(used.has(job.id)||['rejected','reverted','cancelled'].includes(job.state))continue;
+   const output=job.bound?.groupId||job.scene.groupId,receipt=data.reviewedJobs?.[job.id];
+   const row={id:'record:'+job.id,jobId:job.id,name:job.result?.title||job.scene.title||job.scene.quote||'分析结果',scene:job.scene,job,state:receipt?.revision===job.updatedAt?'archived':job.state,outputs:job.state==='reviewed'&&scenes.has(output)?[output]:[],error:job.saveError||job.error,updatedAt:job.updatedAt,createdAt:job.createdAt};
+   row.view=taskState(row,job);rows.push(row);
+  }
+  return rows.map(row=>({...row,sourcePending:(row.outputs?.length?row.outputs.map(id=>scenes.get(id)).filter(Boolean):[row.scene]).some(pendingSource)}));
+ }
+ function filteredRows(rows,data){
   if(tab==='scenes')return SceneUI.sceneGroups().map(g=>({id:'scene:'+g.scene.groupId,name:g.scene.title||g.scene.quote||'场景',scene:g.scene,state:'existing',outputs:[]}));
-  return (await read(account)).rows.filter(r=>archived?r.state==='archived':r.state!=='archived');
+  const ids=new Set(latestBatch(data)?.ids||[]);
+  return rows.filter(row=>row.view===(archived?'archive':taskView)&&(!batchOnly||archived||ids.has(row.id))&&(!sourcePending||archived||taskView!=='review'||row.sourcePending));
+ }
+ async function sources(account){const data=await read(account);return filteredRows(await listTasks(account,data),data)}
+ async function batchScenes(account){const data=await read(account),ids=new Set(latestBatch(data)?.ids||[]);return [...new Set(data.rows.filter(row=>ids.has(row.id)).flatMap(row=>row.outputs||[]))]}
+ async function reviewRows(account,rows){
+  if(!rows.length)throw Error('请先选择已保存的结果。');
+  if(rows.length>1&&!await confirmPlan(`将 ${rows.length} 项移出待办？场景、词条和原件都会保留。`,'核对完成','清理已选'))return;
+  const token=crypto.randomUUID(),jobs=new Map((await SceneAITasks.list(account)).map(job=>[job.id,job]));
+  const receipts=await change(account,data=>{
+   const pending=data.runs.find(r=>r.large&&!r.closedAt),saved=[];
+   for(const row of rows){
+    if(!row.outputs?.length)continue;
+    if(run?.ids.includes(row.id)||pending?.ids.includes(row.id)&&!pending.handledIds.includes(row.id))continue;
+    if(row.job){
+     const job=jobs.get(row.job.id);if(job?.state!=='reviewed'||job.updatedAt!==row.job.updatedAt)continue;
+     data.reviewedJobs||={};if(data.reviewedJobs[job.id]?.revision===job.updatedAt)continue;
+     data.reviewedJobs[job.id]={revision:job.updatedAt,token};saved.push({job:job.id});
+    }else{
+     const live=data.rows.find(item=>item.id===row.id);
+     if(live?.state!=='complete'||live.updatedAt!==row.updatedAt||!live.outputs?.length)continue;
+     Object.assign(live,{state:'archived',previousState:'complete',reviewToken:token,updatedAt:new Date().toISOString()});saved.push({id:live.id});
+    }
+   }
+   return saved;
+  });
+  if(!receipts.length)throw Error('记录已变化或仍在处理中，没有移出待办。');
+  rows.forEach(row=>selected.delete(row.id));await render({explicit:true});
+  if(account===owner())notify(`已清理 ${receipts.length} 项，场景和原件保留。`,'good','素材处理',true,{label:'撤销',run:()=>change(account,data=>{
+   for(const receipt of receipts)if(receipt.job){
+    if(data.reviewedJobs?.[receipt.job]?.token===token)delete data.reviewedJobs[receipt.job];
+   }else{
+    const row=data.rows.find(item=>item.id===receipt.id);
+    if(row?.state==='archived'&&row.reviewToken===token){row.state='complete';row.updatedAt=new Date().toISOString();delete row.reviewToken}
+   }
+  })});
  }
  async function render({explicit=false}={}){
-  if(!visible())return;const account=owner(),token=++stamp,data=await read(account),rows=await sources(account);if(!visible()||account!==owner()||stamp!==token)return;
-  node.querySelector('[data-processing-count]').textContent=`原件与记录 ${data.rows.length} · 处理中 ${data.rows.filter(r=>['running','collecting'].includes(r.state)).length} · 已收集 ${data.rows.filter(r=>r.state==='complete').length} · 需处理 ${data.rows.filter(r=>['error','attention','interrupted'].includes(r.state)).length}`;
+  if(!visible())return;const account=owner(),token=++stamp,data=await read(account),tasks=await listTasks(account,data);if(!visible()||account!==owner()||stamp!==token)return;
+  const rows=filteredRows(tasks,data),active=tab==='inbox'&&!archived;
+  node.querySelector('[data-processing-count]').textContent=archived?'已清理 · '+rows.length+' 条':tab==='scenes'?'补充已有场景 · '+rows.length+' 个':tasks.filter(r=>r.view&&r.view!=='archive').length+' 条待办';
   const settings=getSettings(),vision=settings.apiProfiles.find(p=>p.id===settings.sceneAI?.profileId),lookup=currentApiSettings(settings);
   node.querySelector('[data-processing-model-label]').textContent=`识图：${vision?.name||'尚未选择'}${vision?.model?' · '+vision.model:''}${run&&!run.autoQuery?' · 本批不自动查词':`　查词：${lookup.apiProfileName||'未配置'}${lookup.model?' · '+lookup.model:''}${run?.autoQuery?' · 查词额度 '+run.used+'/20':''}`}`;
+  node.querySelector('[data-processing-model-label]').hidden=archived||tab==='scenes'||!run&&taskView==='review';
   const previous=data.runs.at(-1);
   const plan=data.runs.find(r=>r.large&&!r.closedAt);
   showProgress(run?.owner===account?run:plan?{...plan,recoverable:true}:previous?.finishedAt&&previous.progress?previous:null);
-  const continuous=node.querySelector('[data-processing-plan]');continuous.textContent=plan?'继续批次':'连续处理';continuous.disabled=!!run;continuous.hidden=tab==='scenes'||tab==='inbox'&&archived;
+  const continuous=node.querySelector('[data-processing-plan]');continuous.textContent=plan?'继续批次':'连续处理';continuous.disabled=!!run;continuous.hidden=!active||!plan&&['running','review'].includes(taskView);
   node.querySelector('[data-processing-finish]').hidden=!plan||!!run;
-  node.querySelectorAll('[data-processing-tab]').forEach(b=>b.classList.toggle('active',b.dataset.processingTab===tab));node.querySelector('[data-processing-start]').disabled=!!run;node.querySelector('[data-processing-start]').textContent=tab==='inbox'?'开始处理':'加入处理列表';node.querySelector('[data-processing-pause]').hidden=!run;
-  const slow=node.querySelector('[data-processing-recover]');slow.hidden=tab==='scenes'||tab==='inbox'&&archived;slow.disabled=!!run;
-  const lookupToggle=node.querySelector('[data-processing-auto-query]');lookupToggle.disabled=!!run;if(run)lookupToggle.checked=run.autoQuery;
+  node.querySelectorAll('[data-processing-tab]').forEach(b=>{const current=active&&b.dataset.processingTab===taskView;b.classList.toggle('active',current);b.setAttribute('aria-pressed',String(current));b.querySelector('small').textContent=String(tasks.filter(r=>r.view===b.dataset.processingTab).length)});
+  const startButton=node.querySelector('[data-processing-start]');startButton.disabled=!!run;
+  startButton.hidden=archived||active&&taskView==='running'||active&&taskView==='review'&&!rows.some(row=>selected.has(row.id)&&!row.outputs?.length&&(row.job?.result||row.state==='ready'));
+  startButton.textContent=tab==='scenes'?'加入待开始':taskView==='repair'?'重试所选':taskView==='review'?'保存所选结果':'开始处理';
+  node.querySelector('[data-processing-pause]').hidden=!run;
+  const lookupToggle=node.querySelector('[data-processing-auto-query]');lookupToggle.closest('label').hidden=!active||['review','running'].includes(taskView);lookupToggle.disabled=!!run;if(run)lookupToggle.checked=run.autoQuery;
+  node.querySelector('[data-processing-model]').hidden=archived||tab==='scenes'||taskView==='review';
+  node.querySelector('[data-processing-all]').closest('label').hidden=archived||!rows.length||active&&taskView==='running';
+  const filters=node.querySelector('.processing-filters'),batch=latestBatch(data);
+  const filter=filters.querySelector('[data-processing-filter]'),filterCount=Number(batchOnly)+Number(sourcePending&&taskView==='review');
+  filter.hidden=!active||!batch&&taskView!=='review';filter.querySelector('[data-filter-count]').textContent=filterCount||'';
+  filter.setAttribute('aria-label',filterCount?'筛选，已启用 '+filterCount+' 项':'筛选');
+  filters.querySelector('[data-processing-batch-menu]').hidden=!active||!batch||!data.rows.some(row=>batch.ids.includes(row.id)&&row.outputs?.length);
+  const review=filters.querySelector('[data-processing-review-selected]'),reviewCount=rows.filter(row=>row.outputs?.length&&selected.has(row.id)).length;
+  review.hidden=!active||taskView!=='review'||!reviewCount;review.textContent=reviewCount?'核对完成 '+reviewCount+' 项':'核对完成';
+  const shownRows=rows.slice(0,limit),all=node.querySelector('[data-processing-all]'),shownSelected=shownRows.filter(row=>selected.has(row.id)).length;
+  all.checked=shownRows.length>0&&shownSelected===shownRows.length;all.indeterminate=shownSelected>0&&!all.checked;
+  all.setAttribute('aria-label',rows.length>limit?'全选已显示的 '+limit+' 项':'全选');
   const host=node.querySelector('[data-processing-list]');if(!explicit&&(host.contains(document.activeElement)||getSelection()?.toString()&&host.contains(getSelection().anchorNode)))return;
-  host.innerHTML=rows.slice(0,limit).map(row=>`<article class="processing-row" data-processing-row="${esc(row.id)}"><input type="checkbox" aria-label="选择 ${esc(row.name)}" data-processing-select="${esc(row.id)}" ${selected.has(row.id)?'checked':''}><div class="processing-thumb" data-processing-thumb="${esc(row.scene.media?.[0]?.id||'')}">${icon('images')}</div><div class="processing-copy"><strong>${esc(row.name)}</strong><span>${esc((row.state==="ready"&&row.converted?"已保存 JPEG 副本":labels[row.state])||({check:'已有结果',reviewed:'已保存',existing:'已有场景'})[row.state]||row.state)}${row.outputs?.length?' · '+row.outputs.length+' 个场景':''}</span>${row.error?'<p class="processing-error">'+esc(row.error)+'</p>':''}${row.scene.sourceTitle?'<small>'+esc(row.scene.sourceTitle)+'</small>':''}</div><div class="processing-actions">${row.outputs?.length?'<button class="plain-btn" data-processing-result>打开场景</button>':''}${row.jobId?'<button class="icon-btn" data-processing-record aria-label="查看分析结果" data-tip="查看分析结果">'+icon('list')+'</button>':''}${tab==='inbox'?'<button class="icon-btn" data-processing-archive aria-label="归档记录，不删除素材" data-tip="归档记录">'+icon('archive')+'</button>':''}</div></article>`).join('')||'<section class="learning-empty"><h2>'+ (tab==='inbox'?'批量收集学习素材':'当前没有记录')+'</h2><p>导入截图，或从过往分析和已有场景加入处理列表。</p></section>';
+  host.innerHTML=rows.slice(0,limit).map(row=>`<article class="processing-row" data-processing-row="${esc(row.id)}"><input type="checkbox" aria-label="选择 ${esc(row.name)}" data-processing-select="${esc(row.id)}" ${selected.has(row.id)?'checked':''} ${row.view==='running'||row.view==='archive'?'hidden':''}><div class="processing-thumb" data-processing-thumb="${esc(row.scene.media?.[0]?.id||'')}">${icon('images')}</div><div class="processing-copy"><strong>${esc(row.name)}</strong><span>${esc(row.uncertainRequest&&!row.outputs?.length?'已发送，结果未知':(row.state==="ready"&&row.converted?"已保存 JPEG 副本":labels[row.state])||({check:'已生成，尚未保存场景',reviewed:'已保存',existing:'已有场景'})[row.state]||row.state)}${row.outputs?.length?' · '+row.outputs.length+' 个场景':''}</span>${row.error?'<p class="processing-error">'+esc(row.error)+'</p>':''}${row.scene.sourceTitle?'<small>'+esc(row.scene.sourceTitle)+'</small>':''}</div><div class="processing-actions">${row.outputs?.length?'<button class="plain-btn" data-processing-result>打开场景</button>':''}${row.jobId?'<button class="icon-btn" data-processing-record aria-label="查看分析结果" data-tip="查看分析结果">'+icon('list')+'</button>':''}${row.view==='review'&&row.outputs?.length?'<button class="plain-btn" data-processing-reviewed>'+icon('check')+'核对完成</button>':row.view==='archive'?'<button class="plain-btn" data-processing-restore>移回待办</button>':row.view==='review'?'<button class="plain-btn" data-processing-collect>保存场景</button>':''}</div></article>`).join('')||'<section class="learning-empty"><h2>'+ (active?({ready:'没有待开始的素材',running:'当前没有在处理的素材',repair:'没有待修复的记录',review:'没有待核对的结果'})[taskView]:'当前没有记录')+'</h2></section>';
   if(rows.length>limit){const more=document.createElement('button');more.type='button';more.className='plain-btn';more.textContent=`显示全部 ${rows.length} 条记录`;more.onclick=async()=>{const previousLimit=limit;limit=rows.length;await render({explicit:true});if(visible()&&account===owner())host.querySelectorAll('[data-processing-select]')[previousLimit]?.focus({preventScroll:true})};host.append(more)}
-  host.querySelectorAll('[data-processing-row]').forEach(article=>{const row=rows.find(r=>r.id===article.dataset.processingRow),input=article.querySelector('input');input.onchange=()=>{input.checked?selected.add(row.id):selected.delete(row.id)};
+  const displayed=new Map(rows.slice(0,limit).map(row=>[row.id,row]));
+  host.onfocusout=schedule;
+  host.querySelectorAll('[data-processing-row]').forEach(article=>{const row=displayed.get(article.dataset.processingRow),input=article.querySelector('input');input.onchange=()=>{input.checked?selected.add(row.id):selected.delete(row.id);schedule()};
    if(row.provenance){
     const info=document.createElement('small'),p=row.provenance,when=p.capturedAt||p.modifiedAt||p.importedAt;
     info.textContent=[p.folder&&'目录线索：'+p.folder,when&&((p.capturedAt?'拍摄 ':p.modifiedAt?'文件修改 ':'导入 ')+new Date(when).toLocaleString())].filter(Boolean).join(' · ');
@@ -154,13 +248,27 @@
    const thumb=article.querySelector('[data-processing-thumb]'),id=thumb.dataset.processingThumb;if(id){if(urls.has(id)){const image=new Image();image.src=urls.get(id);image.alt='';thumb.replaceChildren(image)}else SceneData.getFile(id).then(record=>{if(!record?.blob||!article.isConnected||account!==owner())return;const url=urls.get(id)||URL.createObjectURL(record.blob);urls.set(id,url);const image=new Image();image.src=url;image.alt='';thumb.replaceChildren(image)}).catch(()=>{})}
    article.querySelector('[data-processing-result]')?.addEventListener('click',()=>{if(details){details.open=!details.open;details.querySelector('button')?.focus()}else SceneUI.openWorkspace?.(row.outputs[0])});
    article.querySelector('[data-processing-record]')?.addEventListener('click',()=>SceneAITasks.open(row.jobId));
-   const archive=article.querySelector('[data-processing-archive]');if(archive&&row.state==='archived'){archive.setAttribute('aria-label','恢复处理记录');archive.dataset.tip='恢复记录';archive.innerHTML=icon('undo-2')}
-   archive?.addEventListener('click',async()=>{try{if(run?.ids.includes(row.id)||(await read(account)).runs.some(r=>r.large&&!r.closedAt&&r.ids.includes(row.id)&&!r.handledIds.includes(row.id)))return status('此项仍在连续批次内，请先结束该批次。');await rowUpdate(account,row.id,row.state==='archived'?{state:row.previousState||'ready'}:{state:'archived',previousState:row.state});selected.delete(row.id);if(row.state!=='archived')notify('处理记录已归档，场景和原件保留。','good','素材处理',true,{label:'撤销',run:()=>rowUpdate(account,row.id,{state:row.state})})}catch(e){status(e.message)}});
-  });node.querySelector('[data-processing-all]').checked=rows.length>0&&rows.slice(0,limit).every(r=>selected.has(r.id));
+   article.querySelector('[data-processing-reviewed]')?.addEventListener('click',()=>reviewRows(account,[row]).catch(e=>status(e.message)));
+   article.querySelector('[data-processing-collect]')?.addEventListener('click',async e=>{
+    const button=e.currentTarget;selected=new Set([row.id]);
+    try{await start();if(visible()&&account===owner()&&document.activeElement===button){await render({explicit:true});node.querySelector('[data-processing-tab="review"]').focus({preventScroll:true})}}
+    catch(error){status(error.message)}
+   });
+   article.querySelector('[data-processing-restore]')?.addEventListener('click',async()=>{
+    try{
+     await change(account,data=>{
+      if(row.job){if(data.reviewedJobs?.[row.job.id]?.revision===row.job.updatedAt)delete data.reviewedJobs[row.job.id];return}
+      const live=data.rows.find(item=>item.id===row.id);if(live?.state!=='archived'||live.reviewToken!==row.reviewToken||live.updatedAt!==row.updatedAt)throw Error('记录已变化。');
+      live.state=live.previousState||'ready';delete live.reviewToken;live.updatedAt=new Date().toISOString();
+     });
+     await render({explicit:true});
+    }catch(e){status(e.message)}
+   });
+  });
  }
  async function stage(){const account=owner(),rows=(await sources(account)).filter(r=>selected.has(r.id));if(!rows.length)throw Error('请先选择内容。');if(rows.length>20)throw Error('每次最多加入20项。');
   const ids=await stageRows(account,rows);
-  if(account!==owner())return;selected=new Set(ids);tab='inbox';archived=false;await render({explicit:true});status(ids.length?`已加入并选中 ${ids.length} 项。点击开始处理；已有结果会复用。`:'所选项目已在处理列表，或原场景已移除。未新增。')
+  if(account!==owner())return;selected=new Set(ids);tab='inbox';taskView='ready';batchOnly=sourcePending=false;archived=false;await render({explicit:true});status(ids.length?`已加入待开始，共 ${ids.length} 项。已有结果会复用。`:'未新增：所选项目已在待办，或原场景已移除。')
  }
  async function stageRows(account,rows,recovery=false){
   const groups=new Set(SceneUI.sceneGroups().map(g=>g.scene.groupId));return change(account,data=>{
@@ -243,16 +351,16 @@
    });
    return startRun({planId:existing.id});
   }
-  if(tab==='scenes'||archived)throw Error('请从处理列表或过往分析开始连续处理。');
+  if(tab==='scenes'||archived)throw Error('请从待办开始连续处理。');
   const jobs=await SceneAITasks.list(account),byId=new Map(jobs.map(job=>[job.id,job])),used=new Set(data.rows.map(row=>row.jobId));
   const eligible=job=>job&&(['error','interrupted'].includes(job.state)||job.state==='check'&&!!job.result);
   const staged=data.rows.filter(row=>(['ready','error','interrupted'].includes(row.state)&&!row.uncertainRequest||row.uncertainRequest&&byId.get(row.jobId)?.result)&&(!row.jobId||eligible(byId.get(row.jobId))));
   const fresh=jobs.filter(job=>eligible(job)&&!used.has(job.id));
-  const selectedOnly=selected.size>0,items=[
-   ...staged.filter(row=>!selectedOnly||tab==='inbox'&&selected.has(row.id)).map(row=>({id:row.id,job:byId.get(row.jobId),at:row.createdAt})),
-   ...fresh.filter(job=>!selectedOnly||tab==='records'&&selected.has('record:'+job.id)).map(job=>({job,at:job.createdAt}))
+  const scoped=batchOnly?new Set(latestBatch(data)?.ids||[]):null,allowed=id=>(!selected.size||selected.has(id))&&(!scoped||scoped.has(id)),items=[
+   ...staged.filter(row=>allowed(row.id)).map(row=>({id:row.id,job:byId.get(row.jobId),at:row.createdAt})),
+   ...fresh.filter(job=>allowed('record:'+job.id)).map(job=>({job,at:job.createdAt}))
   ].sort((a,b)=>String(a.at||'').localeCompare(String(b.at||'')));
-  if(!items.length)throw Error('没有可连续处理的素材。可清除当前选择以包含两处积压。');
+  if(!items.length)throw Error('没有可连续处理的素材。可清除选择和本批筛选后重试。');
   const scope=items.slice(0,PLAN_LIMIT),visionLimit=scope.filter(item=>!item.job?.result).length;
   const autoQuery=node.querySelector('[data-processing-auto-query]').checked,lookup=currentApiSettings();
   if(autoQuery&&(!lookup.apiUrl||!lookup.apiKey||!lookup.model))throw Error('自动查词需要完整的当前查词模型配置。');
@@ -270,6 +378,22 @@
   await change(account,data=>data.runs.push(plan));
   tab='inbox';archived=false;selected.clear();
   return startRun({planId:plan.id});
+ }
+ async function startSelected(account){
+  if(tab==='scenes')return stage();
+  if(archived||taskView==='running')return;
+  const collectOnly=taskView==='review',listed=await sources(account);
+  const rows=listed.filter(row=>selected.size?selected.has(row.id):taskView==='ready').filter(row=>!row.outputs?.length);
+  if(!rows.length)throw Error(collectOnly?'请先选择尚未保存的分析结果。':'请先选择要处理的素材。');
+  if(selected.size&&rows.length>GROUP_SIZE)throw Error('手动操作每次最多20项。');
+  const scope=rows.slice(0,GROUP_SIZE),jobs=new Map((await SceneAITasks.list(account)).map(job=>[job.id,job]));
+  if(collectOnly&&scope.some(row=>!jobs.get(row.jobId)?.result))throw Error('所选分析还没有可保存的结果。');
+  if(scope.some(row=>row.uncertainRequest&&!jobs.get(row.jobId)?.result))throw Error('上次请求可能已经计费，请打开该条分析记录后单独确认重试。');
+  const external=scope.filter(row=>row.job);if(external.length)await stageRows(account,external,true);
+  const data=await read(account),ids=scope.map(row=>row.job?data.rows.find(item=>item.jobId===row.jobId)?.id:row.id).filter(Boolean);
+  if(account!==owner())return;
+  if(!ids.length)throw Error('记录已变化，没有启动处理。');
+  return startRun({ids,collectOnly});
  }
  async function reserveModel(batch,row,kind){
   if(!await waitForBatchRequest(batch))throw Error('批次已暂停，尚未发送下一次模型请求。');
@@ -291,27 +415,28 @@
    if(!lock)throw Error('另一个标签页正在处理此账号的素材。');if(account!==owner())return;
    if(recovery==='plan')return continuousPlan(account);
    if((await read(account)).runs.some(row=>row.large&&!row.closedAt))throw Error('已有连续批次，请先继续或结束它。');
-   return recovery?recoverBatch(account):startRun();
+   return recovery?recoverBatch(account):startSelected(account);
   })}finally{starting=false}
  }
- async function startRun({recovery=false,ids=null,planId=null}={}){
+ async function startRun({recovery=false,ids=null,planId=null,collectOnly=false}={}){
   if(run)return;if(!ids&&!planId&&tab!=='inbox')return stage();
   const account=owner(),data=await read(account),plan=planId?data.runs.find(r=>r.id===planId&&!r.closedAt):null;
   if(planId&&!plan)throw Error('该批次已结束。');
   if(plan){recovery=true;ids=plan.ids.filter(id=>!plan.handledIds.includes(id))}
   if(!ids&&!selected.size&&!archived)data.rows.filter(r=>r.state==='ready').slice(0,GROUP_SIZE).forEach(r=>selected.add(r.id));
-  const rows=(ids?ids.map(id=>data.rows.find(row=>row.id===id)):data.rows.filter(r=>selected.has(r.id))).filter(r=>r&&r.state!=='archived'&&(plan||r.state!=='complete'&&!r.uncertainRequest));
+  const rows=(ids?ids.map(id=>data.rows.find(row=>row.id===id)):data.rows.filter(r=>selected.has(r.id))).filter(r=>r&&r.state!=='archived'&&(plan||r.state!=='complete'&&(!r.uncertainRequest||collectOnly)));
   if(!rows.length&&!plan)throw Error('当前没有选中的未完成项，请选择需恢复的记录。');
   if(rows.length>(plan?PLAN_LIMIT:GROUP_SIZE))throw Error('所选素材超出本次授权范围。');
   const jobs=new Map((await SceneAITasks.list(account)).map(job=>[job.id,job]));
   const requiresModel=rows.some(row=>row.state!=='complete'&&!jobs.get(row.jobId)?.result);
+  if(collectOnly&&requiresModel)throw Error('结果已变化，未发送模型请求。');
   const profile=requiresModel?(plan?getSettings().apiProfiles.find(p=>p.id===plan.profileId):await SceneAI.chooseProfile()):null;
   if(plan&&requiresModel&&(!profile||await SceneAITasks.fingerprint(profile)!==plan.profileHash))throw Error('场景 AI 配置已变更。请结束此批次后，用新配置重新授权剩余项。');
   if(requiresModel&&!profile||account!==owner())return;
-  const autoQuery=plan?.autoQuery??(!recovery&&node.querySelector('[data-processing-auto-query]').checked),lookup=currentApiSettings(),lookupHash=autoQuery?await SceneAITasks.fingerprint({id:lookup.activeApiProfileId,...lookup}):'';
+  const autoQuery=plan?.autoQuery??(!collectOnly&&!recovery&&node.querySelector('[data-processing-auto-query]').checked),lookup=currentApiSettings(),lookupHash=autoQuery?await SceneAITasks.fingerprint({id:lookup.activeApiProfileId,...lookup}):'';
   if(plan&&lookupHash!==plan.lookupHash)throw Error('查词配置已变更。请结束此批次后，用新配置重新授权剩余项。');
   if(autoQuery&&(!lookup.apiUrl||!lookup.apiKey||!lookup.model))throw Error('自动查词需要完整的当前查词模型配置。');
-  const batch={id:crypto.randomUUID(),ids:rows.map(r=>r.id),used:0,progress:{handled:0,collected:0,attention:0},...plan,owner:account,autoQuery,lookupHash,recovery,paused:false,finishedAt:null};
+  const batch={id:crypto.randomUUID(),ids:rows.map(r=>r.id),used:0,progress:{handled:0,collected:0,attention:0},...plan,owner:account,autoQuery,lookupHash,recovery,collectOnly,paused:false,finishedAt:null};
   if(!plan)await change(account,data=>data.runs.push({id:batch.id,ids:batch.ids,autoQuery,recovery,used:0,createdAt:new Date().toISOString()}));
   run=batch;status('');showProgress(batch);
   try{
@@ -356,6 +481,7 @@
   const account=batch.owner;let job=row.jobId&&(await SceneAITasks.list(account)).find(j=>j.id===row.jobId);
   if(row.state==='complete')return 'complete';
   if(!job?.result){
+   if(batch.collectOnly)throw Error('分析结果已变化，未发送模型请求。');
    if(job&&['running','queued'].includes(job.state))throw Error('此分析任务已在其他入口执行，完成后可复用结果。');
    const input=job?.scene||row.scene;
    if(job?.options?.useImage!==false)for(const ref of (input.media||[]).filter(v=>['image/png','image/jpeg','image/webp'].includes(v.mime)).slice(0,6)){
@@ -438,9 +564,9 @@
  document.addEventListener('paste',e=>{if(!visible()||e.target.closest('input,textarea,[contenteditable]')||document.querySelector('dialog[open]'))return;const files=SceneData.transferredFiles(e.clipboardData);if(files.length){e.preventDefault();receive(files).catch(err=>status(err.message))}},true);
  document.addEventListener('dragover',e=>{if(visible()&&[...(e.dataTransfer?.types||[])].includes('Files'))e.preventDefault()},true);
  document.addEventListener('drop',e=>{if(!visible()||document.querySelector('dialog[open]'))return;const files=SceneData.transferredFiles(e.dataTransfer);if(files.length){e.preventDefault();receive(files).catch(err=>status(err.message))}},true);
- document.addEventListener('lexi-auth-context',()=>{if(run)pauseBatch(run);selected.clear();release();stamp++;if(node)node.replaceChildren();if(activeView==='processing')open()});
+ document.addEventListener('lexi-auth-context',()=>{if(run)pauseBatch(run);selected.clear();tab='inbox';taskView='ready';archived=batchOnly=sourcePending=false;release();stamp++;if(node)node.replaceChildren();if(activeView==='processing')open()});
  SceneAITasks.subscribe(schedule);
  root.ProcessingPage=Object.freeze({open,receive,read,start,refresh:schedule,async beforeLookup(id,planId){
   const batch=run;if(!batch?.large||batch.id!==planId||batch.lookupRequest!==id||!await waitForBatchRequest(batch))throw Error('连续批次已暂停，未发送查词请求。');
- },openSource(value){tab=['inbox','records','scenes'].includes(value)?value:'inbox';if(activeView==='processing')open();else showView('processing')}});if(activeView==='processing')open();
+ },openSource(value){tab=value==='scenes'?'scenes':'inbox';taskView=value==='records'?'repair':'ready';archived=batchOnly=sourcePending=false;if(activeView==='processing')open();else showView('processing')}});if(activeView==='processing')open();
 })(globalThis);

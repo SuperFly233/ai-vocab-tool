@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),{chromium}=require(process.env.PLAYWRIGHT_PATH||'playwright');
 const server=require('./browser-test-server.cjs').createServer();
 (async()=>{let browser;try{
- await new Promise(r=>server.listen(0,'127.0.0.1',r));const base=process.env.QA_BASE_URL||`http://127.0.0.1:${server.address().port}`,proxy=process.env.QA_USE_PROXY&&(process.env.HTTPS_PROXY||process.env.HTTP_PROXY);browser=await chromium.launch({headless:true,...(proxy?{proxy:{server:new URL(proxy).origin}}:{})});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const base=process.env.QA_BASE_URL||`http://127.0.0.1:${server.address().port}`,proxy=process.env.QA_USE_PROXY&&(process.env.HTTPS_PROXY||process.env.HTTP_PROXY);browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_PATH,...(proxy?{proxy:{server:new URL(proxy).origin}}:{})});
  const page=await browser.newPage({viewport:{width:1440,height:950}});page.setDefaultTimeout(15000);let calls=[];
  await page.addInitScript(()=>{localStorage.setItem('ai_vocab_tool_offline_mode','1');localStorage.setItem('lexi-learning-help-v1:offline',JSON.stringify({version:1,welcome:'never',tours:{}}))});
  await page.route('https://**/*',r=>new URL(r.request().url()).origin===new URL(base).origin?r.continue():r.abort());

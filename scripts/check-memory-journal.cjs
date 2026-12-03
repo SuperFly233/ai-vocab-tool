@@ -13,5 +13,30 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
  const reordered={...secondScore,event:Object.fromEntries(Object.entries(secondScore.event).reverse())};assert.equal((await page.evaluate(value=>MemoryJournal.append('owner',value.state,value.event),reordered)).replayed,true,'JSON key order does not turn replay into conflict');
  await page.evaluate(event=>MemoryJournal.acknowledge('owner',event.eventId,{account:event.account,groupId:event.groupId,targetId:event.targetId,eventId:event.eventId,revision:event.revision,fingerprint:event.fingerprint}),secondScore.event);assert.equal((await page.evaluate(()=>MemoryJournal.pending('owner'))).length,1,'Acknowledgement removes only its own pending event, retaining unrelated conflicts');assert.equal((await page.evaluate(()=>LearningStore.read('owner',MemoryJournal.targetKey('shared-scene','ack-target')))).card.reps,1);
  const remote={...scored.state,card:{...scored.state.card,reps:5},revision:7};await page.evaluate(async value=>MemoryJournal.resolveRemote('owner',value,2),remote);assert.equal((await page.evaluate(()=>MemoryJournal.pending('owner'))).length,0);assert.equal((await page.evaluate(id=>LearningStore.read('owner',MemoryJournal.eventKey(id)),request.eventId)).status,'resolved','Local conflict remains as archived evidence');assert.equal((await page.evaluate(()=>LearningStore.read('owner',MemoryJournal.targetKey('shared-scene','target')))).card.reps,5);assert.equal((await page.evaluate(()=>LearningStore.scan('other','memory:'))).length,0,'Enumeration remains account scoped');
- console.log('Memory journal: one durable state/event/outbox transaction, cross-tab replay, stale conflict, refresh, account isolation, quota rollback, remote-conflict retention, scoped acknowledgement, canonical replay and transaction-scope guards passed. No server synchronization claimed.');await context.close();
+ const chain={...state,targetId:'blocked-chain'},first=m.score(chain,{...request,eventId:crypto.randomUUID()},now);
+ const dependent=m.score(first.state,{...request,eventId:crypto.randomUUID(),expectedRevision:2,previousEventId:first.event.eventId},'2026-10-27T00:10:00Z');
+ const unrelated={...state,targetId:'other-chain'},unrelatedScore=m.score(unrelated,{...request,eventId:crypto.randomUUID()},now);
+ await page.evaluate(async ({chain,first,dependent,unrelated,unrelatedScore})=>{
+   await MemoryJournal.enroll('owner',chain);
+   await MemoryJournal.append('owner',first.state,first.event);
+   await MemoryJournal.append('owner',dependent.state,dependent.event);
+   await MemoryJournal.enroll('owner',unrelated);
+   await MemoryJournal.append('owner',unrelatedScore.state,unrelatedScore.event);
+ },{chain,first,dependent,unrelated,unrelatedScore});
+ await Promise.all([page,second].map(tab=>tab.evaluate(()=>{cloudUser={id:'owner'};cloudAccessToken=async()=> 'synthetic-session'})));
+ const requests=[];
+ await context.route('**/api/memory',async route=>{
+   const {action,args}=route.request().postDataJSON();
+   requests.push([action,args.requestId||args.targetId]);
+   if(action==='preview')return route.fulfill({json:{data:{state:{revision:7}}}});
+   if(args.requestId===first.event.eventId)return route.fulfill({status:409,json:{error:'Remote revision changed'}});
+   assert.equal(args.requestId,unrelatedScore.event.eventId,'Dependent score must not leave the outbox after a conflict');
+   return route.fulfill({json:{data:unrelatedScore}});
+ });
+ const sync=await Promise.all([page,second].map(tab=>tab.evaluate(()=>MemoryClient.sync('owner'))));
+ assert.deepEqual(sync.map(result=>result.acknowledged).sort(),[0,1],'Only one tab submits each runnable event');
+ assert.deepEqual(requests,[['score',first.event.eventId],['preview',chain.targetId],['score',unrelatedScore.event.eventId]]);
+ assert.deepEqual(sync[1].pending.map(row=>row.status),['conflict','pending']);
+ assert.equal(await page.evaluate(id=>MemoryJournal.markConflict('owner',id,{message:'late response'}),unrelatedScore.event.eventId),false,'A late failure cannot rewrite an acknowledged score');
+ console.log('Memory journal: transactional ratings, account isolation, quota rollback, guarded acknowledgement; concurrent browser replay leaves blocked descendants local and synchronizes independent targets. HTTP fixtures only.');await context.close();
 }finally{await browser?.close();server.close()}})().catch(e=>{console.error(e);process.exitCode=1});
