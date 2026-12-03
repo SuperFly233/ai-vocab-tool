@@ -52,3 +52,8 @@ For meaningful UX changes: generate and inspect a reference, document decisions,
 - A different signed-in account cannot claim the same legacy store, merge it through sync or upload its assets once the ownership receipt exists. A failed transaction does not establish ownership. A stale acknowledgement cannot clear a newer sync marker after a previous clear or reset.
 - [Mobile migration receipt](../reports/v051-account-migration.png) and `npm run check:account-migration` cover cancel, changes during confirmation, concurrent claims, quota failure between writes, refresh, exclusion of credentials and blocked mismatched sync. This is the staging step, not the cutover of day-to-day reads and writes; the latter still needs full mutation/outbox migration and device acceptance.
 - The claim transaction also initializes an account-scoped working store. Revision-checked writes update content and a persistent outbox together; old acknowledgements do not clear newer changes. The rollback checkpoint remains immutable. The production interaction handlers and network uploader are not yet wired to this working store.
+
+## v0.51.0 candidate preview
+
+- Candidate runtime `d88747a` was pushed to `release/lexi-0.51.0-candidate`. [Cloudflare preview](https://ef8278ca.ai-vocab-tool.pages.dev/processing) is separate from the official URL. All 209 public file hashes matched; anonymous sync, memory and media-v2 returned 401; legacy media remains 405. The actual preview passed the 390 px light/dark processing status, review, reload, restore and retained-media checks.
+- Production and its database were untouched. No switch of the primary browser writes, public memory activation, migration of existing FSRS state, or physical-device acceptance is asserted.
