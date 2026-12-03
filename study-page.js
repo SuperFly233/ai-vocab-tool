@@ -12,10 +12,51 @@
  function release(){urls.forEach(URL.revokeObjectURL);urls=[]}
  async function act(run){if(busy||!visible())return;busy=true;node.setAttribute('aria-busy','true');try{await run()}catch(e){status(e.message)}finally{busy=false;node?.removeAttribute('aria-busy')}}
  function interval(at){const minutes=Math.max(1,Math.ceil((Date.parse(at)-Date.now())/60000));return minutes<60?minutes+'分':minutes<1440?Math.ceil(minutes/60)+'小时':Math.ceil(minutes/1440)+'天'}
+ async function uploadExisting(a){
+  await StudyLedger.library();
+  const data=await StudyLedger.read(a),ready=[],byTarget=new Map();
+  for(const event of data.events){const id=key(event);if(!byTarget.has(id))byTarget.set(id,[]);byTarget.get(id).push(event)}
+  const live=new Map(candidates().filter(v=>v.source==='scenes'&&v.scene.learningTargets?.some(t=>t.id===v.targetId)).map(value=>[key(value),value]));
+  const remote=await MemoryClient.request(a,'list');
+  if(!Array.isArray(remote?.states)||!Array.isArray(remote?.events))throw Error('云端复习记录不可核对，未开始上传。');
+  const remoteStates=new Map(remote.states.map(state=>[key(state),{state,events:[]}]));
+  for(const event of remote.events)remoteStates.get(key(event))?.events.push(event);
+  let unchanged=0,conflicts=0,failed=0;
+  for(const state of data.states){
+   const value=live.get(key(state)),events=byTarget.get(key(state))||[];
+   if(!value||state.deleted||events.length>100||await StudyLedger.fingerprint(value)!==state.fingerprint){failed++;continue}
+   const existing=remoteStates.get(key(state));
+   if(existing){if(MemoryClient.sameReplay({state,events},existing))unchanged++;else conflicts++;continue}
+   ready.push({state,events});
+  }
+  if(!visible()||owner()!==a)return;
+  if(!ready.length)return status(`没有新增可上传的目标。云端已有 ${unchanged} 项相同、${conflicts} 项不同，${failed} 项仅保留本机。`);
+  const group=ready.slice(0,20);
+  if(!await UIOverlays.confirmAction(`将核对并上传 ${group.length} 个场景目标及原有评分。云端已有不同记录时不会覆盖；本机记录保留。`,'上传本机复习记录','确认上传'))return;
+  let saved=0;
+  for(const {state,events} of group){
+   if(!visible()||owner()!==a)return;
+   const latest=await StudyLedger.read(a);
+   if(latest.revision!==data.revision){status(`已上传 ${saved} 项。本机记录在核对期间已变化，其余未上传。`);return}
+   const value=candidates().find(row=>key(row)===key(state));
+   if(!value||await StudyLedger.fingerprint(value)!==state.fingerprint){failed++;continue}
+   try{const result=await MemoryClient.importChecked(a,state,events);result.created&&!result.replayed?saved++:unchanged++}
+   catch(error){if(error.status===409)conflicts++;else if(!error.status||[401,403,429,503].includes(error.status)){status(`已上传 ${saved} 项，${conflicts} 项冲突。上传暂停：${error.message}`);return}else failed++}
+  }
+  status(`已上传 ${saved} 项 · 已有相同记录 ${unchanged} · 冲突 ${conflicts} · 仅保留本机 ${failed}。${ready.length>group.length?'还有 '+(ready.length-group.length)+' 项，可再上传一批。':''}`);
+ }
  async function open(sceneIds){
   account=owner();const stamp=++revision;node=document.querySelector('#view-study');release();queue=[];last=null;selected.clear();snapshot=null;scope=sceneIds?.length?new Set(sceneIds):null;tab=scope?'select':'due';if(scope)source='scenes';
   node.innerHTML=`<header class="learning-page-head"><div><h1>学习</h1><p data-study-stats></p></div><div class="action-row"><button class="icon-btn" data-study-export aria-label="导出学习记录" data-tip="导出学习记录">${icon('download')}</button><button class="icon-btn" data-study-import aria-label="恢复学习记录" data-tip="恢复学习记录">${icon('upload')}</button><button class="plain-btn" data-study-processing>${icon('images')}素材处理</button></div></header><nav class="learning-tabs" aria-label="学习范围"><button data-study-tab="due">到期复习</button><button data-study-tab="new">新内容</button><button data-study-tab="select">选择内容</button><button data-study-tab="records">记录</button></nav><div data-study-content></div><p class="learning-status" data-study-status role="status"></p><p class="learning-storage">本机记忆 · FSRS-6 · 保留率90% · 每日最多10个新目标 · 云同步未开放</p>`;
   node.querySelector('[data-study-processing]').onclick=()=>showView('processing');
+  const a=account;
+  root.MemoryWorkspace?.ready.then(()=>{
+   if(!visible()||revision!==stamp||!root.MemoryWorkspace.importAvailable())return;
+   const b=document.createElement('button');b.type='button';b.className='icon-btn';b.setAttribute('aria-label','跨设备复习');b.dataset.tip='跨设备复习';b.innerHTML=icon('refresh-cw');
+   node.querySelector('.learning-page-head .action-row').prepend(b);
+   b.onclick=()=>SharedUI.menu(b,[{label:'打开跨设备复习',icon:'book-open',run:()=>root.MemoryWorkspace.open(SceneUI.sceneGroups())},{label:'上传本机复习记录',icon:'upload',run:()=>act(()=>uploadExisting(a))}]);
+   node.querySelector('.learning-storage').textContent='本机复习 · FSRS-6 · 保留率 90% · 每日最多 10 个新目标';
+  });
   node.querySelectorAll('[data-study-tab]').forEach(b=>b.onclick=()=>{if(busy)return;tab=b.dataset.studyTab;queue=[];release();render()});
   node.querySelector('[data-study-export]').onclick=()=>act(async()=>{const data=await StudyLedger.read(account);downloadText('Lexi-study.json',JSON.stringify({format:'lexi-study',version:1,account,...data},null,2))});
   node.querySelector('[data-study-import]').onclick=()=>{const input=document.createElement('input');input.type='file';input.accept='.json,application/json';const a=account;input.onchange=()=>act(async()=>{const file=input.files[0];if(!file)return;if(file.size>30*1024*1024)throw Error('学习备份超过30MB，未导入。');const data=JSON.parse(await file.text());if(!await askConfirm('恢复本机学习记录？已有不同记录不会被覆盖。','恢复学习'))return;const result=await StudyLedger.restore(data,a);snapshot=await StudyLedger.read(a);render();status(`已恢复 ${result.added} 个目标；${result.conflicts} 个已有不同记录保持不变。`)});input.click()};
@@ -24,7 +65,9 @@
  function render(){
   if(!visible()||!snapshot)return;release();revealed=false;
   const now=new Date().toISOString(),live=snapshot.states.filter(s=>!s.deleted&&valueFor(s)),day=StudyLedger.engine().learningDay(now,snapshot.timeZone),events=snapshot.events.filter(e=>!e.undone),done=events.filter(e=>StudyLedger.engine().learningDay(e.at,snapshot.timeZone)===day).length,due=live.filter(s=>!s.paused&&s.card.reps>0&&Date.parse(s.card.due)<=Date.now()).length;
-  node.querySelector('[data-study-stats]').textContent=`到期 ${due} · 新内容 ${live.filter(s=>!s.paused&&!s.card.reps).length} · 今日完成 ${done}`;
+  node.querySelector('[data-study-stats]').replaceChildren(...[
+   `到期 ${due}`,`新内容 ${live.filter(s=>!s.paused&&!s.card.reps).length}`,`今日完成 ${done}`
+  ].map(text=>{const part=document.createElement('span');part.textContent=text;return part}));
   node.querySelectorAll('[data-study-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.studyTab===tab);b.setAttribute('aria-current',b.dataset.studyTab===tab?'page':'false')});
   const host=node.querySelector('[data-study-content]');
   if(tab==='records'){

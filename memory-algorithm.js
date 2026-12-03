@@ -38,13 +38,31 @@ function undoScore(state,event,expectedRevision){
  return {...copy(state),card:copy(event.before),revision:state.revision+1,lastEventId:event.previousEventId};
 }
 function confirmContent(state,fingerprint,expectedRevision){if(state.revision!==expectedRevision||!/^[a-f\d]{64}$/.test(fingerprint))throw new MemoryConflict('目标已有变化，请重新核对。');return {...copy(state),fingerprint,paused:false,revision:state.revision+1}}
+function verifyReplay(state,events){
+ const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+ const equal=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
+ const fail=()=>{throw Error('评分历史与当前排程不一致，原记录未改动。')};
+ if(!state||state.algorithm!==MEMORY_ALGORITHM||typeof state.timeZone!=='string'||!state.timeZone||!state.card||!Number.isSafeInteger(state.revision)||state.revision<1||typeof state.paused!=='boolean'||!Array.isArray(events))fail();
+ if(events.some(e=>!e||e.account!==state.account||e.groupId!==state.groupId||e.targetId!==state.targetId||e.algorithm!==MEMORY_ALGORITHM||!uuid.test(e.eventId||'')||!Number.isSafeInteger(e.expectedRevision)||e.expectedRevision<1||e.revision!==e.expectedRevision+1||!/^[a-f\d]{64}$/.test(e.fingerprint||'')||e.undone!==undefined&&typeof e.undone!=='boolean')||new Set(events.map(e=>e.eventId)).size!==events.length)fail();
+ const ordered=[...events].sort((a,b)=>a.revision-b.revision);
+ let replay=enroll(state,ordered[0]?.before?.due||state.card.due);
+ for(const event of ordered){
+  // Pausing and confirming content can increase revision without changing the card.
+  if(event.expectedRevision<replay.revision||event.previousEventId!==replay.lastEventId||!equal(event.before,replay.card))fail();
+  const next=score({...replay,revision:event.expectedRevision,fingerprint:event.fingerprint},event,event.at);
+  if(!equal(event.after,next.event.after)||!equal(event.log,next.event.log)||event.learningDay!==next.event.learningDay)fail();
+  replay=event.undone?undoScore(next.state,next.event,event.revision):next.state;
+ }
+ if(state.revision<replay.revision||state.lastEventId!==replay.lastEventId||!equal(state.card,replay.card))fail();
+ return ordered;
+}
 function memoryCurve(state,now){if(!state.card.last_review)return [];const base=Math.max(time(now).getTime(),time(state.card.last_review).getTime());return [0,1,3,7,14,30,60,90].map(days=>{const at=new Date(base+days*86400000);return {at:at.toISOString(),estimatedRecall:engine.get_retrievability(state.card,at,false)}})}
 function reviewQueue(states,events,{account,now,timeZone,newLimit=10,selected=null,mode='due'}={}){
  if(!['due','new','selected'].includes(mode)||!Number.isSafeInteger(newLimit)||newLimit<0||newLimit>10)throw Error('Invalid review scope');const day=learningDay(now,timeZone),seen=new Set(events.filter(e=>e.account===account&&!e.undone&&!e.archived&&e.before?.reps===0&&learningDay(e.at,timeZone)===day).map(e=>e.groupId+'\0'+e.targetId)),allowed=Math.max(0,newLimit-seen.size),keys=selected?new Set(selected):null;
  const live=states.filter(s=>s.account===account&&!s.paused&&!s.deleted&&(!keys||keys.has(s.groupId+'\0'+s.targetId))),due=live.filter(s=>s.card.reps>0&&time(s.card.due)<=time(now)).sort((a,b)=>time(a.card.due)-time(b.card.due)),fresh=live.filter(s=>s.card.reps===0).sort((a,b)=>(a.groupId+'\0'+a.targetId).localeCompare(b.groupId+'\0'+b.targetId)).slice(0,allowed);
  return mode==='new'?fresh:mode==='selected'?live.filter(s=>s.card.reps>0).sort((a,b)=>time(a.card.due)-time(b.card.due)).concat(fresh):due.concat(fresh);
 }
-return Object.freeze({MEMORY_ALGORITHM,MEMORY_PARAMETERS,MemoryConflict,learningDay,enroll,preview,score,undoScore,confirmContent,memoryCurve,reviewQueue});
+return Object.freeze({MEMORY_ALGORITHM,MEMORY_PARAMETERS,MemoryConflict,learningDay,enroll,preview,score,undoScore,confirmContent,verifyReplay,memoryCurve,reviewQueue});
 }
 root.MemoryAlgorithm=Object.freeze({create});
 })(globalThis);

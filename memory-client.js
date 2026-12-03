@@ -33,5 +33,19 @@
  async function local(account){const states=(await LearningStore.scan(account,'memory:state:')).map(v=>v.value),records=(await LearningStore.scan(account,'memory:event:')).map(v=>v.value),snapshot=await LearningStore.read(account,'memory:remote-snapshot');const merged=new Map((snapshot?.events||[]).map(v=>[v.eventId,v]));for(const row of records)if(row.status==='resolved')merged.set('local:'+row.event.eventId,{...row.event,archived:true});else if(row.status!=='synced'||!merged.has(row.event.eventId))merged.set(row.event.eventId,row.event);return {states,events:[...merged.values()],timeZone:snapshot?.timeZone||states[0]?.timeZone,pending:await MemoryJournal.pending(account)}}
  async function rate(account,state,rating){if(owner()!==account)throw Error('账号已切换。');const {pending}=await local(account);if(pending.some(v=>v.status==='conflict'&&v.event.groupId===state.groupId&&v.event.targetId===state.targetId))throw Error('此目标有待核对冲突，未继续评分。');const at=new Date().toISOString(),result=engine().score(state,{eventId:crypto.randomUUID(),rating,expectedRevision:state.revision,previousEventId:state.lastEventId,fingerprint:state.fingerprint},at);await MemoryJournal.append(account,result.state,result.event);return result}
  async function resolveRemote(account,groupId,targetId){const snapshot=await request(account,'list'),remote=snapshot.states.find(v=>v.groupId===groupId&&v.targetId===targetId);if(!remote)throw Error('远端状态不存在，未移除本机记录。');const old=await LearningStore.read(account,MemoryJournal.targetKey(groupId,targetId));if(owner()!==account)throw Error('账号已切换。');return MemoryJournal.resolveRemote(account,remote,old?.revision)}
- root.MemoryClient=Object.freeze({fingerprint,engine,request,sync,load,local,rate,resolveRemote});
+ async function importChecked(account,state,events){
+  if(owner()!==account||state?.account!==account)throw Error('账号已切换，未上传旧复习记录。');
+  const ordered=engine().verifyReplay(state,events),body={groupId:state.groupId,targetId:state.targetId,state,events:ordered};
+  if(ordered.length>100||new TextEncoder().encode(JSON.stringify(body)).length>89000)throw Error('单个目标的历史过长，未上传。');
+  const hashed=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(canonical(body))))),n=>n.toString(16).padStart(2,'0')).join('');
+  const requestId=[hashed.slice(0,8),hashed.slice(8,12),'4'+hashed.slice(13,16),'8'+hashed.slice(17,20),hashed.slice(20,32)].join('-');
+  const result=await request(account,'import-local',{...body,requestId});
+  if(!result||!equal(result.state,state)||typeof result.created!=='boolean')throw Error('未收到可核对的云端记忆回执，本机记录保留。');
+  return result;
+ }
+ function sameReplay(left,right){
+  const ordered=events=>[...events].sort((a,b)=>a.revision-b.revision);
+  return equal(left.state,right.state)&&equal(ordered(left.events),ordered(right.events));
+ }
+ root.MemoryClient=Object.freeze({fingerprint,engine,request,sync,load,local,rate,resolveRemote,importChecked,sameReplay});
 })(globalThis);

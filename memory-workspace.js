@@ -1,8 +1,8 @@
 (function(root){
  'use strict';
  const owner=()=>cloudUser?.id||'local',esc=v=>escapeHTML(String(v??'')),key=v=>v.groupId+'\0'+v.targetId;
- let enabled=false,loading;
- const ready=fetch('/api/memory').then(r=>r.ok?r.json():null).then(v=>enabled=v?.enabled===true).catch(()=>false);
+ let enabled=false,importEnabled=false,loading;
+ const ready=fetch('/api/memory').then(r=>r.ok?r.json():null).then(v=>{importEnabled=v?.importEnabled===true;return enabled=v?.enabled===true}).catch(()=>false);
  async function library(){const verify=()=>{if(!/5\.4\.2.*FSRS-6/.test(root.FSRS?.FSRSVersion||''))throw Error('调度组件版本不一致，请刷新核对；未继续评分。')};if(root.FSRS){verify();return}if(!loading)loading=new Promise((resolve,reject)=>{const script=document.createElement('script'),fail=()=>{clearTimeout(timer);loading=null;script.remove();reject(Error('调度组件未加载，请检查网络后重试。'))},timer=setTimeout(fail,20000);script.src='/vendor/fsrs/index.umd.js';script.onload=()=>{clearTimeout(timer);try{verify();resolve()}catch(error){loading=null;reject(error)}};script.onerror=fail;document.head.append(script)});return loading}
  async function open(groups=SceneWorkspace.filteredGroups(),restored=[]){
   await ready;if(!enabled||!cloudUser)return notify('语境记忆尚未开放；原场景回顾不受影响。','info','语境记忆');
@@ -59,5 +59,5 @@
   UIOverlays.guardDialog(node,{getState:()=>started?[]:[...selected],initialState:[],canRestore:()=>owner()===account&&version===JSON.stringify(groups.map(g=>[g.scene.groupId,SceneUI.sceneGroups().find(v=>v.scene.groupId===g.scene.groupId)?.scene.updatedAt])),restore:values=>open(groups,values)});
   await job(async()=>{await library();try{await refresh()}catch(error){snapshot=await MemoryClient.local(account);if(!snapshot.states.length)throw error;status('使用本机已保存状态；评分先落盘，联网后同步。')}choose()});
  }
- root.MemoryWorkspace=Object.freeze({open,ready,available:()=>enabled&&Boolean(cloudUser)});
+ root.MemoryWorkspace=Object.freeze({open,ready,available:()=>enabled&&Boolean(cloudUser),importAvailable:()=>enabled&&importEnabled&&Boolean(cloudUser)});
 })(globalThis);

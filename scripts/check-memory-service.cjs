@@ -1,8 +1,9 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),crypto=require('node:crypto');
 (async()=>{const {PGlite}=await import('../tmp/anki-bridge-qa/node_modules/@electric-sql/pglite/dist/index.js'),{createMemoryService}=await import('../server/memory-service.js'),db=new PGlite(),a='11111111-1111-4111-8111-111111111111',b='22222222-2222-4222-8222-222222222222';
  try{await db.exec('create role anon;create role authenticated;create role service_role;create schema auth;create table auth.users(id uuid primary key)');await db.query('insert into auth.users values($1),($2)',[a,b]);await db.exec(fs.readFileSync('server/memory-repository.sql','utf8'));
-  for(const role of ['anon','authenticated']){await db.exec('set role '+role);await assert.rejects(db.query("select public.lexi_memory_service($1,'list','{}')",[a]),e=>e.code==='42501');await db.exec('reset role')}
-  await db.exec('set role service_role');const repository=async(account,action,args)=>(await db.query('select public.lexi_memory_service($1,$2,$3::jsonb) as value',[account,action,JSON.stringify(args)])).rows[0].value;let now='2026-10-28T00:00:00Z';const service=createMemoryService(repository,{clock:()=>now}),scene={quote:'A useful context.',translation:'一个有用的语境。',media:[]},target={id:'t1',phrase:'useful',meaning:'有用的'},input={groupId:'g1',targetId:'t1',requestId:crypto.randomUUID(),scene,target,timeZone:'Asia/Shanghai'};
+  await db.exec(fs.readFileSync('server/memory-import.sql','utf8'));
+  for(const role of ['anon','authenticated']){await db.exec('set role '+role);await assert.rejects(db.query("select public.lexi_memory_service($1,'list','{}')",[a]),e=>e.code==='42501');await assert.rejects(db.query("select public.lexi_memory_import($1,'{}')",[a]),e=>e.code==='42501');await db.exec('reset role')}
+  await db.exec('set role service_role');const repository=async(account,action,args)=>(action==='import-local'?await db.query('select public.lexi_memory_import($1,$2::jsonb) as value',[account,JSON.stringify(args)]):await db.query('select public.lexi_memory_service($1,$2,$3::jsonb) as value',[account,action,JSON.stringify(args)])).rows[0].value;let now='2026-10-28T00:00:00Z';const service=createMemoryService(repository,{clock:()=>now}),scene={quote:'A useful context.',translation:'一个有用的语境。',media:[]},target={id:'t1',phrase:'useful',meaning:'有用的'},input={groupId:'g1',targetId:'t1',requestId:crypto.randomUUID(),scene,target,timeZone:'Asia/Shanghai'};
   const enrolled=await service(a,'enroll',input);assert.equal(enrolled.state.card.reps,0);assert.equal((await service(a,'enroll',input)).replayed,true);assert.deepEqual((await service(b,'list')).states,[]);
   const event={groupId:'g1',targetId:'t1',requestId:crypto.randomUUID(),rating:3,expectedRevision:1,previousEventId:null,fingerprint:enrolled.state.fingerprint,at:now};const scored=await service(a,'score',event);assert.equal(scored.state.card.reps,1);assert.equal((await service(a,'score',event)).replayed,true);await assert.rejects(service(a,'score',{...event,rating:4}),/不同/);await assert.rejects(service(a,'score',{...event,requestId:crypto.randomUUID()}),/更新/);assert.equal((await service(a,'list')).events.length,1);
   now='2026-10-28T00:10:00Z';const next=await service(a,'score',{...event,requestId:crypto.randomUUID(),expectedRevision:2,previousEventId:event.requestId,rating:4,at:now});await assert.rejects(service(a,'undo',{groupId:'g1',targetId:'t1',requestId:crypto.randomUUID(),eventId:event.requestId,expectedRevision:3}),/撤销/);
@@ -11,6 +12,30 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),crypto=require(
   const confirmed=await service(a,'confirm',{groupId:'g1',targetId:'t1',requestId:crypto.randomUUID(),expectedRevision:5,scene:{...scene,quote:'A very useful context.'},target});assert.equal(confirmed.state.card.reps,1);assert.notEqual(confirmed.state.fingerprint,paused.state.fingerprint);
   const removed=await service(a,'remove',{groupId:'g1',targetId:'t1',requestId:crypto.randomUUID(),expectedRevision:6});assert.equal(removed.state.deleted,true);await assert.rejects(service(a,'enroll',{...input,requestId:crypto.randomUUID()}),/移除/);assert.deepEqual((await service(b,'list')).events,[]);
   const second=await service(a,'enroll',{...input,groupId:'g2',requestId:crypto.randomUUID(),timeZone:'America/New_York'});assert.equal(second.state.timeZone,'Asia/Shanghai','Saved learning timezone survives browser timezone changes');const rating={...event,groupId:'g2',fingerprint:second.state.fingerprint,at:now};const concurrent=await Promise.allSettled([service(a,'score',{...rating,requestId:crypto.randomUUID()}),service(a,'score',{...rating,requestId:crypto.randomUUID()})]);assert.equal(concurrent.filter(v=>v.status==='fulfilled').length,1,'Only one concurrent revision can commit');assert.equal((await service(a,'list')).events.filter(v=>v.groupId==='g2').length,1);
+  const scheduler=await import('../server/memory-scheduler.js');
+  const legacy=scheduler.enroll({account:a,groupId:'prior-study',targetId:'t1',fingerprint:second.state.fingerprint,timeZone:'Asia/Shanghai'},'2026-09-01T12:00:00Z');
+  const prior=scheduler.score(legacy,{eventId:crypto.randomUUID(),rating:3,expectedRevision:1,previousEventId:null,fingerprint:legacy.fingerprint},'2026-09-01T12:05:00Z');
+  const previous=scheduler.undoScore(prior.state,prior.event,2);
+  const changed=scheduler.confirmContent(previous,'a'.repeat(64),3);
+  const last=scheduler.score(changed,{eventId:crypto.randomUUID(),rating:4,expectedRevision:4,previousEventId:null,fingerprint:changed.fingerprint},'2026-10-01T12:05:00Z');
+  const imported={groupId:legacy.groupId,targetId:legacy.targetId,state:last.state,events:[{...prior.event,undone:true},last.event],requestId:crypto.randomUUID()};
+  await assert.rejects(service(b,'import-local',imported),/归属/);
+  const invalid=structuredClone(imported);invalid.events[0].after.stability++;
+  await assert.rejects(service(a,'import-local',invalid),/排程不一致/);
+  const imports=await Promise.all([service(a,'import-local',imported),service(a,'import-local',imported)]);
+  assert.equal(imports.filter(result=>result.created&&!result.replayed).length,1);
+  assert.equal(imports.filter(result=>result.replayed).length,1);
+  const list=await service(a,'list');
+  assert.deepEqual(list.states.find(state=>state.groupId===legacy.groupId),last.state);
+  assert.deepEqual(list.events.filter(event=>event.groupId===legacy.groupId).sort((x,y)=>x.revision-y.revision),imported.events);
+  const existing=list.states.find(state=>state.groupId==='g2');
+  await assert.rejects(service(a,'score',{...rating,requestId:last.event.eventId,expectedRevision:existing.revision,previousEventId:existing.lastEventId}),/不同/);
+  assert.equal((await service(a,'import-local',{...imported,requestId:crypto.randomUUID()})).created,false);
+  const diff={...imported,requestId:crypto.randomUUID(),state:{...last.state,paused:true,revision:last.state.revision+1}};
+  await assert.rejects(service(a,'import-local',diff),error=>error.code==='40001');
+  await assert.rejects(service(a,'import-local',{...imported,groupId:'collision',state:{...imported.state,groupId:'collision'},events:imported.events.map(event=>({...event,groupId:'collision'})),requestId:crypto.randomUUID()}),error=>error.code==='23505');
+  assert.equal((await service(a,'list')).states.some(state=>state.groupId==='collision'),false,'A colliding event rolls back the entire target');
+  assert.deepEqual((await service(b,'list')).states,[]);
   await assert.rejects(repository(a,'list',null));await db.exec('reset role');await db.query('delete from auth.users where id=$1',[a]);for(const table of ['states','events','receipts','preferences'])assert.equal((await db.query('select count(*)::integer as n from lexi_memory_private.'+table)).rows[0].n,0,'Account deletion cascades '+table);
   console.log('Memory service/SQL: server FSRS, service-only commit, owner isolation, receipt replay/collision, concurrent CAS, atomic event/state, guarded Undo, pause, timezone reuse, content confirmation, account deletion and deletion protection passed. Isolated database only.');
  }finally{await db.close()}

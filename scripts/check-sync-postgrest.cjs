@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict');
-const {createHmac,randomBytes}=require('node:crypto');
+const {createHmac,randomBytes,randomUUID}=require('node:crypto');
 const {execFile,spawn}=require('node:child_process');
 const fs=require('node:fs/promises');
 const net=require('node:net');
@@ -56,8 +56,9 @@ async function main(){
     await sql(`
       create role anon;
       create role authenticated;
+      create role service_role;
       create role authenticator noinherit login password '${restPassword}';
-      grant anon, authenticated to authenticator;
+      grant anon, authenticated, service_role to authenticator;
       create schema auth;
       create table auth.users(id uuid primary key);
       insert into auth.users values ('${owner}'),('${other}');
@@ -67,6 +68,8 @@ async function main(){
     await sqlFile('supabase.sql');
     await sql('grant usage on schema auth to authenticated; grant select,insert,update,delete on public.study_store to authenticated');
     await sqlFile('migrations/20261129010000_lexi_sync_compare_and_swap.sql');
+    await sqlFile('server/memory-repository.sql');
+    await sqlFile('server/memory-import.sql');
     const version=await sql('show server_version');
     let restLog='';
     rest=spawn(process.env.LEXI_QA_POSTGREST,[],{
@@ -78,13 +81,13 @@ async function main(){
     });
     rest.on('error',error=>{restLog+=error.message});
     rest.stderr.on('data',chunk=>{restLog=(restLog+chunk).slice(-12000)});
-    const jwt=sub=>{
+    const jwt=(sub,role)=>{
       const encode=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
-      const body=encode({alg:'HS256',typ:'JWT'})+'.'+encode({sub,role:'authenticated',exp:Math.floor(Date.now()/1000)+300});
+      const body=encode({alg:'HS256',typ:'JWT'})+'.'+encode({sub,role,exp:Math.floor(Date.now()/1000)+300});
       return body+'.'+createHmac('sha256',secret).update(body).digest('base64url');
     };
-    const call=async(endpoint,{account=owner,method='GET',body,prefer}={})=>{
-      const headers={'Content-Type':'application/json',...(account?{Authorization:'Bearer '+jwt(account)}:{}),...(prefer?{Prefer:prefer}:{})};
+    const call=async(endpoint,{account=owner,role='authenticated',method='GET',body,prefer}={})=>{
+      const headers={'Content-Type':'application/json',...(account?{Authorization:'Bearer '+jwt(account,role)}:{}),...(prefer?{Prefer:prefer}:{})};
       const res=await fetch(`http://127.0.0.1:${restPort}/${endpoint}`,{method,headers,body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
       const value=await res.text();
       return {status:res.status,body:value?JSON.parse(value):null};
@@ -155,6 +158,25 @@ async function main(){
     assert.deepEqual((await read(owner)).body,merged);
     assert.equal((await call('study_store?on_conflict=user_id,key',{method:'POST',prefer:'resolution=merge-duplicates',body:legacy})).status,428);
     assert.equal((await call('study_store',{method:'POST',body:{...legacy,key:'study_kanban_fixture'}})).status,201);
+    const importEndpoint='rpc/lexi_memory_import';
+    for(const account of [null,owner])assert.ok([401,403,404].includes((await call(importEndpoint,{account,method:'POST',body:{owner_id:owner,args:{}}})).status));
+    const {createMemoryService}=await import('../server/memory-service.js'),scheduler=await import('../server/memory-scheduler.js');
+    const dispatch=createMemoryService(async(account,action,args)=>{
+      const importing=action==='import-local';
+      const result=await call(importing?importEndpoint:'rpc/lexi_memory_service',{role:'service_role',method:'POST',body:{owner_id:account,...(importing?{}:{action}),args}});
+      if(result.status!==200)throw Object.assign(Error(result.body.message),{code:result.body.code});
+      return result.body;
+    });
+    const base=scheduler.enroll({account:owner,groupId:'archived-fixture',targetId:'word',fingerprint:'a'.repeat(64),timeZone:'Asia/Shanghai'},'2026-10-01T00:00:00Z');
+    const rated=scheduler.score(base,{eventId:randomUUID(),rating:3,expectedRevision:1,previousEventId:null,fingerprint:base.fingerprint},'2026-10-01T00:20:00Z');
+    const imported={groupId:base.groupId,targetId:base.targetId,state:rated.state,events:[rated.event],requestId:randomUUID()};
+    const outcomes=await Promise.all([dispatch(owner,'import-local',imported),dispatch(owner,'import-local',imported)]);
+    assert.equal(outcomes.filter(result=>result.created&&!result.replayed).length,1);
+    assert.equal(outcomes.filter(result=>result.replayed).length,1);
+    assert.deepEqual((await dispatch(owner,'list')).events,[rated.event]);
+    assert.deepEqual((await dispatch(other,'list')).events,[]);
+    await assert.rejects(dispatch(owner,'import-local',{...imported,requestId:randomUUID(),state:{...rated.state,paused:true,revision:rated.state.revision+1}}),error=>error.code==='40001');
+    console.log('PASS real PostgREST: service-only FSRS import, same-request race, historical event read-back, blocked conflict and account isolation.');
     console.log(`PASS PostgreSQL ${version}, two independent backend PIDs, one HTTP 200 and one PT409, complete retry, old-client PT428 and read compatibility, account isolation, unrelated key permissions, and rollback-only guard rehearsal.`);
   }finally{
     if(blocker?.exitCode===null){blocker.stdin.destroy();blocker.kill();await exit(blocker)}

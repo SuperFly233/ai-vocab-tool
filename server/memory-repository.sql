@@ -38,7 +38,12 @@ begin
  insert into lexi_memory_private.states values(owner_id,gid,tid,expected+1,next_state) on conflict(user_id,group_id,target_id) do update set revision=excluded.revision,state=excluded.state;
  if event_value is not null then
   if event_value->>'account' is distinct from owner_id::text or event_value->>'groupId' is distinct from gid or event_value->>'targetId' is distinct from tid then raise exception 'Invalid event' using errcode='22023';end if;
-  insert into lexi_memory_private.events values(owner_id,gid,tid,(event_value->>'eventId')::uuid,event_value) on conflict(user_id,event_id) do update set event=excluded.event;
+  if args->'request'->>'action'='undo' then
+   update lexi_memory_private.events set event=event_value where user_id=owner_id and group_id=gid and target_id=tid and event_id=(event_value->>'eventId')::uuid and event->'undone' is distinct from 'true'::jsonb;
+   if not found then raise exception 'Scoring event missing or changed' using errcode='40001';end if;
+  else
+   insert into lexi_memory_private.events values(owner_id,gid,tid,(event_value->>'eventId')::uuid,event_value);
+  end if;
  end if;
  insert into lexi_memory_private.receipts values(owner_id,(args->>'requestId')::uuid,args->'request',args->'result');return args->'result';
 end $$;

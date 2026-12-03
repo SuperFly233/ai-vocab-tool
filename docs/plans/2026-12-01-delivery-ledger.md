@@ -57,3 +57,9 @@ For meaningful UX changes: generate and inspect a reference, document decisions,
 
 - Candidate runtime `d88747a` was pushed to `release/lexi-0.51.0-candidate`. [Cloudflare preview](https://ef8278ca.ai-vocab-tool.pages.dev/processing) is separate from the official URL. All 209 public file hashes matched; anonymous sync, memory and media-v2 returned 401; legacy media remains 405. The actual preview passed the 390 px light/dark processing status, review, reload, restore and retained-media checks.
 - Production and its database were untouched. No switch of the primary browser writes, public memory activation, migration of existing FSRS state, or physical-device acceptance is asserted.
+
+## v0.51.0 candidate: existing FSRS history transfer
+
+- The learning page offers an explicit import of previously recorded scene-target ratings when both cloud memory and the verified import capability are enabled. It skips identical remote records, preserves different remote states, checks the scene fingerprint again before upload, and does not remove or replace the local ledger.
+- The browser and server independently replay FSRS from the first recorded card, including reverted grades and gaps for pause/content edits. The service inserts state, historical events, and idempotency receipts as one transaction per target. A collision or newer cloud state cannot partially apply an import.
+- Tested with Edge from cancel/confirm through reading the old rating in a separate browser, PGlite, and native PostgreSQL/PostgREST with distinct connections and service-only RPC privilege ([Supabase function privilege guidance](https://supabase.com/docs/guides/database/functions#function-privileges)). History-only and unsupported timeline lengths stay local. [Confirmation screenshot](../reports/v051-memory-import.png).

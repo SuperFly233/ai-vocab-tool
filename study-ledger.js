@@ -44,19 +44,7 @@
   if(input.events.some(e=>!e||!states.has(key(e))||e.account!==account||e.algorithm!==algorithm||!Number.isFinite(Date.parse(e.at))||![1,2,3,4].includes(e.rating)||!/^[a-f\d-]{36}$/i.test(e.eventId||'')||!/^[a-f\d]{64}$/.test(e.fingerprint||'')||!e.before||!e.after||!Number.isSafeInteger(e.expectedRevision)||e.expectedRevision<1||e.revision!==e.expectedRevision+1||e.undone!==undefined&&typeof e.undone!=='boolean')||new Set(input.events.map(e=>e.eventId)).size!==input.events.length)throw Error('评分记录格式不正确。');
   const grouped=new Map();
   for(const event of input.events){const id=key(event);if(!grouped.has(id))grouped.set(id,[]);grouped.get(id).push(event)}
-  for(const [id,state] of states){
-   const events=(grouped.get(id)||[]).sort((a,b)=>a.revision-b.revision);
-   const fail=()=>{throw Error('评分历史与当前排程不一致，原记录未改动。')};
-   let replay=scheduler.enroll(state,events[0]?.before?.due||state.card.due);
-   for(const event of events){
-    // Pausing and confirming changed content can advance revisions without changing the card.
-    if(event.expectedRevision<replay.revision||event.previousEventId!==replay.lastEventId||!equal(event.before,replay.card))fail();
-    const next=scheduler.score({...replay,revision:event.expectedRevision,fingerprint:event.fingerprint},event,event.at);
-    if(!equal(event.after,next.event.after)||!equal(event.log,next.event.log)||event.learningDay!==next.event.learningDay)fail();
-    replay=event.undone?scheduler.undoScore(next.state,next.event,event.revision):next.state;
-   }
-   if(state.revision<replay.revision||state.lastEventId!==replay.lastEventId||!equal(state.card,replay.card))fail();
-  }
+  for(const [id,state] of states)scheduler.verifyReplay(state,grouped.get(id)||[]);
   return {states:input.states.length,events:input.events.length};
  }
  async function restore(input,account=owner()){
